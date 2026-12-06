@@ -6,6 +6,13 @@
 
 ## Version
 
+**1.1.0** — 2026-12-06. **Toolchain → Cyrius 6.7.18** (from 6.7.9). No library source change
+beyond `yantra_version()`.
+- **Folds:** bayan 1.11.1, sandhi 1.13.7, sigil 3.13.15, sakshi 2.5.10 (`cyrius.lock` 113 rows).
+- **Bundle:** `dist/yantra.deps` is still 12 leaves. Apart from the version, `dist/yantra.cyr`
+  is byte-identical to 1.0.11's.
+- **E2E:** Chromium 11/11, WebDriver 9/9 (local headless Chromium 158). See CHANGELOG.
+
 **1.0.11** — 2026-10-11. **Toolchain → Cyrius 6.7.9** (from 6.7.5).
 - **Windows TCP_NODELAY:** `_cdp_set_nodelay` is the stdlib `sock_set_nodelay(fd, 1)`, which
   takes ws2_32 `setsockopt` on Windows. The raw `sys_setsockopt` it used is a -38 stub there, so
@@ -250,7 +257,7 @@ backends stubbed pending transport-layer depth.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.9` (in `cyrius.cyml [package].cyrius`) — 1.0.11, from 6.7.5 (1.0.9), 6.6.18 (1.0.8), 6.6.11 (1.0.7),
+- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`) — 1.1.0, from 6.7.9 (1.0.11), 6.7.5 (1.0.9), 6.6.18 (1.0.8), 6.6.11 (1.0.7),
   6.6.9 (1.0.6), 6.5.29 (1.0.3) and 6.5.1 (1.0.2), which came off the 6.2.x line in 1.0.1 (from 6.2.15). Earlier: refreshed off the 6.0.x line in
   0.6.3 (6.2.11), then 6.2.12 (0.8.1) → 6.2.15 (0.8.3, which added the arm64-macOS
   monotonic-clock + `lib/bench.cyr` fixes found by yantra).
@@ -286,12 +293,13 @@ backends stubbed pending transport-layer depth.
   6.2.10's `net_connect_nb`). yantra's blocking-connect workaround in
   `wd_connect_timeout` was dropped post-0.6.3 (proper connect/recv timeouts
   restored — see Unreleased). No known toolchain gaps remain.
-- **Bundled sandhi**: 1.9.10 (carries the `Connection: close` Content-Length
+- **Bundled sandhi**: 1.13.7 (carries the `Connection: close` Content-Length
   framing fix the M2 WebDriver backend depends on, plus the endpoint-keyed
   default TLS-policy registry — `sandhi_rpc_set_default_tls_policy`, added in
   1.6.3 — that resolved the M8 F-2 per-action cert-pin gap).
-- **sigil 3.12.9 requires** `thread.cyr` + `thread_local.cyr` included before
-  it. Both are listed in `cyrius.cyml [deps] stdlib`. yantra **now includes
+- **sigil requires** `thread.cyr` + `thread_local.cyr` included before
+  it. Both are listed in `cyrius.cyml [deps] stdlib`; sigil 3.13.15's own `# Requires`
+  block also includes both. yantra **now includes
   sigil** (M8) via `src/security.cyr` for the sigil-verified cert-pin gate — so
   this ordering is a current constraint (the `[lib]` bundle and `programs/smoke.cyr`
   include `thread`/`thread_local` before `sigil`).
@@ -329,7 +337,7 @@ An earlier revision of this section wrongly claimed M2–M4 were blocked on
 `lib/http.cyr` and missed `lib/sandhi.cyr`, the stdlib's full HTTP client.
 **Nothing is transport-blocked.**
 
-- **`lib/sandhi.cyr` (v1.9.10)** — the real HTTP client: a complete HTTP/1.1 +
+- **`lib/sandhi.cyr` (v1.13.7)** — the real HTTP client: a complete HTTP/1.1 +
   HTTP/2 stack. `sandhi_http_get/post/put/patch/delete/head(url, headers,
   body, len)`, full header management (`sandhi_headers_*`), **HTTPS/TLS**
   (`sandhi_conn_open(.., use_tls, sni_host)`, ALPN, TLS 1.3 0-RTT, session
@@ -337,7 +345,7 @@ An earlier revision of this section wrongly claimed M2–M4 were blocked on
   Response via `sandhi_http_status/body/body_len/headers/err_kind`. This is
   what **M2 (WebDriver)** and **M3/M4 (Appium)** ride on — POST + `Content-Type:
   application/json` + HTTPS are all present today.
-- **`lib/bayan.cyr` (v1.1.0)** — bundled data-codec lib; carries the tagged
+- **`lib/bayan.cyr` (v1.11.1)** — bundled data-codec lib; carries the tagged
   JSON value-tree (`json_v_parse`, `json_v_obj_get`, `json_v_arr_*`,
   `json_v_str/int/bool` — full nesting/arrays/typed values, carries
   WebDriver/Appium bodies cleanly) **and** base64 (`base64_encode`, used by the
@@ -512,14 +520,14 @@ Declared in `cyrius.cyml`:
 
 - **Cyrius stdlib** (comprehensive set — see manifest; `thread` +
   `thread_local` added for the sigil 3.6.0 requirement)
-- **sakshi** 2.4.10 — structured logging / tracing (bundled in snapshot)
-- **sigil** 3.12.9 — hybrid (Ed25519 + ML-DSA-65) signature verification;
+- **sakshi** 2.5.10 — structured logging / tracing (bundled in snapshot)
+- **sigil** 3.13.15 — hybrid (Ed25519 + ML-DSA-65) signature verification;
   **now included** (M8) by `src/security.cyr` for sigil-verified cert pins
   (requires `thread` + `thread_local` before it, both in `[deps] stdlib`)
-- **sandhi** 1.9.10 — HTTP/1.1+2 + WebDriver/Appium RPC layer; carries the
+- **sandhi** 1.13.7 — HTTP/1.1+2 + WebDriver/Appium RPC layer; carries the
   endpoint-keyed default TLS-policy registry (`sandhi_rpc_set_default_tls_policy`,
   added in 1.6.3) the M8 F-2 cert-pin path needs (bundled in snapshot)
-- **bayan** 1.4.2 — data-codec bundle (base64 + json + csv/u128/bigint/toml/
+- **bayan** 1.11.1 — data-codec bundle (base64 + json + csv/u128/bigint/toml/
   cyml); subsumes the former `base64.cyr` + `json.cyr` (bundled in snapshot)
 
 ## Consumers

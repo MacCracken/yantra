@@ -2,6 +2,41 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.0] - 2026-12-06
+
+Minor release. It moves the toolchain pin from cyrius **6.7.9** to **6.7.18** and re-vendors
+the stdlib and the folds at that pin. The library sources do not change, apart from
+`yantra_version()`. The public surface is unchanged.
+
+### Changed
+
+- **Toolchain pin 6.7.9 → 6.7.18.** `cyrius.lock` was re-locked with
+  `cyrius lib sync --full --relock`: 113 rows, 66 lib rows moved, plus the toolchain row.
+  `cyrius deps --verify` (113 verified) and `cyrius deps --locked` are clean.
+- **Folds at the new pin:**
+  - bayan 1.5.13 → 1.11.1
+  - sandhi 1.10.9 → 1.13.7
+  - sigil 3.13.11 → 3.13.15
+  - sakshi 2.5.8 → 2.5.10
+- **`cyrius distlib` needs no workaround.** On cyrius 6.7.11 it refused yantra's bundle, because
+  `lib/ws.cyr` and `lib/ws_server.cyr` both declared the `WS_*` constants. cyrius 6.7.12 fixed
+  that in `lib/`. On 6.7.18 the bundle builds with no change here.
+  - `dist/yantra.deps` is still the same 12 leaves.
+  - `dist/yantra.cyr` differs from the 1.0.11 bundle only in its two version strings.
+- **Roadmap:** the 6.7.x language-adoption heading names the 6.7.18 pin.
+- `yantra_version()` returns `"1.1.0"`.
+
+Tests (`yantra` 2, `m5` 14, `m8` 21, `cdp_http_short_send` 4, `cdp_nodelay` 6,
+`open_retry_backoff` 3, `cdp_close_once` 5, `yantra_raw_include` 2) are green.
+`scripts/ci/no-undefined-fns.sh` reports 19 files clean. Lint and fmt are clean over `src/` and
+`programs/`, bench runs, and the `CYRIUS_DCE=1` smoke build links. The Chromium (CDP) E2E is
+11/11 and the WebDriver E2E 9/9, against a local headless Chromium 158. The `--win`, `--agnos`
+and `--aarch64` smoke builds link. The PE build of `tests/cdp_nodelay.tcyr` passes 6/6 under
+wine. The PE builds warn on nothing in yantra's own files. They print six warnings, all from
+`lib/dynlib.cyr` and `lib/fdlopen.cyr` (cyrius
+`docs/development/issues/2026-11-11-fdlopen-dynlib-raw-syscalls-warn-on-every-pe-build.md`).
+The Firefox, WebKit, Android and iOS E2E were not run locally; CI runs them.
+
 ## [1.0.11] - 2026-10-11
 
 Patch release. It moves the toolchain pin to cyrius **6.7.9** and adopts that release's

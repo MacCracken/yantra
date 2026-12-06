@@ -81,7 +81,7 @@ A real v2 scoping is a later conversation. Parked directions, biggest first:
 
 ---
 
-## cyrius 6.7.x language adoption (later; the pin is already 6.7.9)
+## cyrius 6.7.x language adoption (later; the pin is already 6.7.18)
 
 Placed here by the W2 stdlib wave (2026-10-08), which took only the defects. The
 cyrius pin-move notes that stood here (6.6.6, 6.6.16, 6.6.17 and the two from 6.6.20)
