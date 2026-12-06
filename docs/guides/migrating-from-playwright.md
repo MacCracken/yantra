@@ -46,6 +46,10 @@ etc.). That's the "own the transport, bring the target" trade.
 | `await page.locator(sel).click()` | `yantra_click(s, sel)` |
 | `await page.click(sel, {force:true})` | `yantra_click_now(s, sel)` (no actionability wait) |
 | `page.url()` | `yantra_url(s)` |
+| `await page.locator(sel).innerText()` | `yantra_text(s, sel)` |
+| `await page.locator(sel).getAttribute(name)` | `yantra_attr(s, sel, name)` |
+| `await page.locator(sel).isVisible()` | `yantra_is_visible(s, sel)` (no wait) |
+| `await page.locator(sel).isEnabled()` | `yantra_is_enabled(s, sel)` (no wait) |
 | `await page.evaluate(js)` → string | `yantra_eval_str(s, js)` |
 | `await page.evaluate(js)` → bool | `yantra_eval_bool(s, js)` |
 | `await browser.close()` | `yantra_close(s)` |
@@ -81,9 +85,13 @@ await expect(page.locator("#flash")).toHaveText("Saved");
 ```
 
 ```cyrius
-assert_streq(yantra_eval_str(s, "document.querySelector('#flash').textContent"),
-             "Saved", "flash message");
+assert_streq(yantra_text(s, "#flash"), "Saved", "flash message");
 ```
+
+yantra's click, tap and type run Playwright's actionability checks (visible,
+stable, enabled, receives events) before acting, with a 5 s deadline. A selector
+that matches but never becomes actionable fails with `YANTRA_ERR_NOT_ACTIONABLE`
+and the reason ([ADR 0003](../adr/0003-auto-wait-means-actionability.md)).
 
 ## A full test, side by side
 

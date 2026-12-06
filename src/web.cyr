@@ -7,23 +7,16 @@
 #   "chrome"   → WebDriver     (chromedriver; src/protocol/webdriver.cyr) [M2]
 #   "firefox"  → WebDriver     (geckodriver)                              [M2]
 #   "webkit"   → WebDriver     (webkitwebdriver)                          [M2]
-# Mobile (Appium) routes in later via the same WebDriver-style HTTP shape.
+#   "safari"   → WebDriver     (safaridriver)                             [M6]
+# Mobile (Appium) opens in mobile.cyr and drives elements through these verbs.
 #
-# A session carries a transport tag so the verbs dispatch to the right
-# protocol. CDP drives the page by evaluating JS over Runtime.evaluate;
-# WebDriver uses native element finding (css selector / xpath) + element
-# click/clear/value. Both share Playwright-style auto-waiting.
+# Every verb dispatches through the session's `dyn Transport` (src/main.cyr):
+# CDP evaluates page JS over Runtime.evaluate, WebDriver finds W3C elements and
+# acts on them. Both share the auto-wait loop below.
 #
 # No `include` directives (see cdp.cyr header) — concatenated into the bundle,
 # resolved by the consumer / the link-check program. Depends on main.cyr
-# (session primitives), cdp.cyr, and webdriver.cyr (all precede it).
-
-# Session layout (32 bytes): +0 kind, +8 backend ptr, +16 flags, +24 transport.
-var YANTRA_FLAG_AUTOWAIT = 1;
-var YANTRA_TP_CDP = 1;
-var YANTRA_TP_WD  = 2;
-
-fn _web_tp(s): i64 { return load64(s + 24); }
+# (session + Transport), runtime.cyr, cdp.cyr and webdriver.cyr (all precede it).
 
 # Connection ports. 0 for the WebDriver port means "use the per-browser
 # default" (chromedriver 9515, geckodriver/webkitwebdriver 4444).
@@ -63,194 +56,100 @@ fn yantra_web_set_tls_pin_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk): 
     return 1;
 }
 
-# ── auto-wait knobs ────────────
+# ── auto-wait ────────────
 # Playwright's defining decision: actions wait for the element to be
 # actionable before operating. We poll over the wire rather than sleeping
-# blindly. ~1000 tries × 5ms ≈ 5s ceiling.
-var _YANTRA_WAIT_TRIES = 1000;
-var _YANTRA_WAIT_MS    = 5;
+# blindly: one locate + check per pass, 5 ms apart, until a 5 s deadline on the
+# monotonic clock. (Through 1.1.0 the ceiling was 1000 passes, which is 5 s only
+# when a pass costs nothing; each pass's round trips came on top.)
+const _YANTRA_WAIT_MS = 5;
+# Private, and a var only so tests/actionability.tcyr can shorten it.
+var _yantra_wait_timeout_ms = 5000;
 
-# (auto-wait sleep lives in src/runtime.cyr: _yantra_sleep_ms)
+fn _web_autowait(s): i64 { return yantra_session_flags(s) & YANTRA_FLAG_AUTOWAIT; }
 
-# ── JS expression builders (CDP path) ────────────
-# Selector / text are user data embedded in a JS double-quoted string literal,
-# so they are JS-escaped here; the whole expression is JSON-escaped again by
-# cdp.cyr on the wire. Two layers, each correct for its level.
+# The deadline for a wait that starts now: 5 s on, or now itself (a single
+# pass) when the session has auto-wait off.
+fn _yantra_deadline(s): i64 {
+    if (_web_autowait(s) == 0) { return clock_now_ms(); }
+    return clock_now_ms() + _yantra_wait_timeout_ms;
+}
 
-fn _web_b_jsesc(buf, off, s): i64 {
-    var i = 0;
-    var L = strlen(s);
-    while (i < L) {
-        var c = load8(s + i);
-        if      (c == 34) { store8(buf + off, 92); store8(buf + off + 1, 34);  off = off + 2; }
-        elif    (c == 92) { store8(buf + off, 92); store8(buf + off + 1, 92);  off = off + 2; }
-        elif    (c == 10) { store8(buf + off, 92); store8(buf + off + 1, 110); off = off + 2; }
-        elif    (c == 13) { store8(buf + off, 92); store8(buf + off + 1, 114); off = off + 2; }
-        else              { store8(buf + off, c); off = off + 1; }
-        i = i + 1;
+# The NOT_ACTIONABLE message for a failed check's answer.
+fn _yantra_ck_reason(ck): i64 {
+    if (ck == _YANTRA_CK_HIDDEN)   { return "element not actionable: hidden"; }
+    if (ck == _YANTRA_CK_DISABLED) { return "element not actionable: disabled"; }
+    if (ck == _YANTRA_CK_READONLY) { return "element not actionable: readonly"; }
+    if (ck == _YANTRA_CK_MOVING)   { return "element not actionable: still moving"; }
+    if (ck == _YANTRA_CK_OBSCURED) { return "element not actionable: covered by another element"; }
+    return "element not actionable";
+}
+
+# Set the error for an element wait that ran out with `last` as its last answer.
+fn _yantra_wait_fail(last): i64 {
+    if (last == _YANTRA_CK_NONE) { return _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); }
+    return _yantra_set_err(YANTRA_ERR_NOT_ACTIONABLE, _yantra_ck_reason(last));
+}
+
+# Wait until `sel` matches an element that passes `mode`'s checks. Returns the
+# transport's element reference, or 0 with the last error set: NO_ELEMENT when
+# nothing ever matched at the end, NOT_ACTIONABLE (with the reason) when it
+# matched but failed a check.
+fn _yantra_wait_el(session, sel, mode): i64 {
+    var t = _yantra_t(session);
+    var deadline = _yantra_deadline(session);
+    var last = _YANTRA_CK_NONE;
+    loop {
+        var el = t.locate(sel);
+        last = if (el == 0) { _YANTRA_CK_NONE } else { t.check(el, mode) };
+        if (last == _YANTRA_CK_READY) { return el; }
+        if (clock_now_ms() >= deadline) { break; }
+        _yantra_sleep_ms(_YANTRA_WAIT_MS);
     }
-    return off;
-}
-
-fn _web_js_exists(sel): i64 {
-    var buf = alloc(strlen(sel) * 2 + 64);
-    var o = _cdp_b_cstr(buf, 0, "(document.querySelector(\"");
-    o = _web_b_jsesc(buf, o, sel);
-    o = _cdp_b_cstr(buf, o, "\")!=null)");
-    store8(buf + o, 0);
-    return buf;
-}
-
-fn _web_js_click(sel): i64 {
-    var buf = alloc(strlen(sel) * 2 + 128);
-    var o = _cdp_b_cstr(buf, 0, "(function(){var e=document.querySelector(\"");
-    o = _web_b_jsesc(buf, o, sel);
-    o = _cdp_b_cstr(buf, o, "\");if(!e)return false;e.click();return true;})()");
-    store8(buf + o, 0);
-    return buf;
-}
-
-fn _web_js_type(sel, text): i64 {
-    var buf = alloc((strlen(sel) + strlen(text)) * 2 + 256);
-    var o = _cdp_b_cstr(buf, 0, "(function(){var e=document.querySelector(\"");
-    o = _web_b_jsesc(buf, o, sel);
-    o = _cdp_b_cstr(buf, o, "\");if(!e)return false;e.focus();e.value=\"");
-    o = _web_b_jsesc(buf, o, text);
-    o = _cdp_b_cstr(buf, o, "\";e.dispatchEvent(new Event(\"input\",{bubbles:true}));");
-    o = _cdp_b_cstr(buf, o, "e.dispatchEvent(new Event(\"change\",{bubbles:true}));return true;})()");
-    store8(buf + o, 0);
-    return buf;
-}
-
-# ── transport-agnostic eval ────────────
-# `expr` is a bare JS expression. CDP evaluates it directly; WebDriver needs
-# an explicit `return`. Each wraps appropriately.
-
-fn _web_eval_str(s, expr): i64 {
-    var be = yantra_session_backend(s);
-    if (_web_tp(s) == YANTRA_TP_CDP) { return cdp_eval_str(be, expr); }
-    var buf = alloc(strlen(expr) + 16);
-    var o = _cdp_b_cstr(buf, 0, "return (");
-    o = _cdp_b_cstr(buf, o, expr);
-    o = _cdp_b_cstr(buf, o, ")");
-    store8(buf + o, 0);
-    return wd_execute_str(be, buf);
-}
-
-fn _web_eval_bool(s, expr): i64 {
-    var be = yantra_session_backend(s);
-    if (_web_tp(s) == YANTRA_TP_CDP) { return cdp_eval_bool(be, expr); }
-    # WebDriver: coerce to 0/1 in-script so the JSON value is a clean int.
-    var buf = alloc(strlen(expr) + 24);
-    var o = _cdp_b_cstr(buf, 0, "return ((");
-    o = _cdp_b_cstr(buf, o, expr);
-    o = _cdp_b_cstr(buf, o, ")?1:0)");
-    store8(buf + o, 0);
-    return wd_execute_int(be, buf);
-}
-
-# Does cstr s start with literal lit?
-fn _web_sel_starts(s, lit): i64 {
-    var i = 0;
-    var L = strlen(lit);
-    var ok = 1;
-    while (i < L) {
-        if (load8(s + i) != load8(lit + i)) { ok = 0; i = L; continue; }
-        i = i + 1;
-    }
-    return ok;
-}
-
-# Locator strategy for a yantra selector. `is_mobile` picks the default
-# strategy (Appium resource-id vs CSS) and the text: dialect:
-#   "@id/..."  -> "id"               (Android resource-id / generic id)
-#   "~..."     -> "accessibility id"  (iOS a11y / Android content-desc)
-#   "/..."     -> "xpath"
-#   "text:..." -> mobile "-android uiautomator" / web "xpath"
-#   else       -> mobile "id" / web "css selector"
-fn _web_sel_using(sel, is_mobile): i64 {
-    if (_web_sel_starts(sel, "@id/") == 1) { return "id"; }
-    if (load8(sel) == 126) { return "accessibility id"; }
-    if (load8(sel) == 47) { return "xpath"; }
-    if (_web_sel_starts(sel, "text:") == 1) {
-        if (is_mobile == 1) { return "-android uiautomator"; }
-        return "xpath";
-    }
-    if (is_mobile == 1) { return "id"; }
-    return "css selector";
-}
-
-# The locator value for `sel` under the chosen strategy (strips the prefix,
-# builds the text: query form).
-fn _web_sel_value(sel, is_mobile): i64 {
-    if (_web_sel_starts(sel, "@id/") == 1) { return sel + 4; }
-    if (load8(sel) == 126) { return sel + 1; }
-    if (_web_sel_starts(sel, "text:") == 1) {
-        var t = sel + 5;
-        if (is_mobile == 1) {
-            var b = alloc(strlen(t) * 2 + 48);
-            var o = _cdp_b_cstr(b, 0, "new UiSelector().text(\"");
-            o = _web_b_jsesc(b, o, t);
-            o = _cdp_b_cstr(b, o, "\")");
-            store8(b + o, 0);
-            return b;
-        }
-        var bx = alloc(strlen(t) + 48);
-        var ox = _cdp_b_cstr(bx, 0, "//*[contains(text(),'");
-        ox = _cdp_b_cstr(bx, ox, t);
-        ox = _cdp_b_cstr(bx, ox, "')]");
-        store8(bx + ox, 0);
-        return bx;
-    }
-    return sel;
-}
-
-fn _web_is_mobile(s): i64 {
-    if (yantra_session_kind(s) == YANTRA_KIND_MOBILE) { return 1; }
+    _yantra_wait_fail(last);
     return 0;
 }
 
-# Poll for a WebDriver element until found, or ceiling. Returns elem-id or 0.
-fn _web_wd_wait_find(be, selector, is_mobile): i64 {
-    var using = _web_sel_using(selector, is_mobile);
-    var value = _web_sel_value(selector, is_mobile);
-    var tries = 0;
-    var elem = 0;
-    while (tries < _YANTRA_WAIT_TRIES) {
-        var e = wd_find(be, using, value);
-        if (e != 0) { elem = e; tries = _YANTRA_WAIT_TRIES; continue; }
+# Wait until document.readyState === "complete". Returns 1, or 0 at the deadline.
+fn _web_wait_ready(session): i64 {
+    var t = _yantra_t(session);
+    var deadline = _yantra_deadline(session);
+    loop {
+        if (t.eval_bool("document.readyState===\"complete\"") == 1) { return 1; }
+        if (clock_now_ms() >= deadline) { break; }
         _yantra_sleep_ms(_YANTRA_WAIT_MS);
-        tries = tries + 1;
     }
-    return elem;
+    return 0;
 }
 
-# Poll (CDP) until selector matches an element, or ceiling. Returns 1/0.
-fn _web_cdp_wait_selector(be, sel): i64 {
-    var tries = 0;
-    var ok = 0;
-    while (tries < _YANTRA_WAIT_TRIES) {
-        if (cdp_eval_bool(be, _web_js_exists(sel)) == 1) { ok = 1; tries = _YANTRA_WAIT_TRIES; continue; }
-        _yantra_sleep_ms(_YANTRA_WAIT_MS);
-        tries = tries + 1;
-    }
-    return ok;
+# The shared front of every element verb: a session and a selector, or the
+# NULL error. Returns 1 when both are present.
+fn _yantra_args_ok(session, selector): i64 {
+    if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    if (selector == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null selector"); return 0; }
+    return 1;
 }
 
-# Poll until document.readyState === "complete" (both transports).
-fn _web_wait_ready(s): i64 {
-    var tries = 0;
-    var ok = 0;
-    while (tries < _YANTRA_WAIT_TRIES) {
-        var done = _web_eval_bool(s, "document.readyState===\"complete\"");
-        if (done == 1) { ok = 1; tries = _YANTRA_WAIT_TRIES; continue; }
-        _yantra_sleep_ms(_YANTRA_WAIT_MS);
-        tries = tries + 1;
-    }
-    return ok;
+# Wait for `selector` to pass `mode`, then click it. `what` names the verb in
+# the ACTION error ("click failed" / "tap failed").
+fn _yantra_click_when(session, selector, mode, what): i64 {
+    var el = _yantra_wait_el(session, selector, mode);
+    if (el == 0) { return 0; }
+    var t = _yantra_t(session);
+    var r = t.click(el);
+    if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, what); }
+    return r;
 }
 
-fn _web_autowait(s): i64 { return yantra_session_flags(s) & YANTRA_FLAG_AUTOWAIT; }
+# One locate, no checks, then click: the `_now` opt-out.
+fn _yantra_click_now(session, selector, what): i64 {
+    var t = _yantra_t(session);
+    var el = t.locate(selector);
+    if (el == 0) { _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); return 0; }
+    var r = t.click(el);
+    if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, what); }
+    return r;
+}
 
 # ── capabilities (WebDriver) ────────────
 
@@ -286,24 +185,6 @@ fn _web_caps_safari(): i64 {
 
 # ── session construction ────────────
 
-fn _web_session_new_kind(kind, tp, backend): i64 {
-    var s = alloc(32);
-    store64(s, kind);
-    store64(s + 8, backend);
-    store64(s + 16, YANTRA_FLAG_AUTOWAIT);
-    store64(s + 24, tp);
-    return s;
-}
-
-fn _web_session_new(tp, backend): i64 {
-    var s = alloc(32);
-    store64(s, YANTRA_KIND_WEB);
-    store64(s + 8, backend);
-    store64(s + 16, YANTRA_FLAG_AUTOWAIT);
-    store64(s + 24, tp);
-    return s;
-}
-
 fn _web_wd_port_or(deflt): i64 {
     if (_yantra_wd_port != 0) { return _yantra_wd_port; }
     return deflt;
@@ -312,18 +193,18 @@ fn _web_wd_port_or(deflt): i64 {
 # Connect the CDP backend with bounded retry (driver may be starting). Returns
 # a registered session or 0 (with last-error set).
 fn _web_open_cdp(port): i64 {
-    var attempt = 1;
     var n = _yantra_open_attempts_get();
     var cdp = 0;
-    var go = 1;
-    while (go == 1) {
+    var attempt = 1;
+    loop {
         cdp = cdp_connect(port);
-        if (cdp != 0) { go = 0; }
-        elif (attempt >= n) { go = 0; }
-        else { _yantra_backoff(attempt); attempt = attempt + 1; }
+        if (cdp != 0 || attempt >= n) { break; }
+        _yantra_backoff(attempt);
+        attempt = attempt + 1;
     }
     if (cdp == 0) { _yantra_set_err(YANTRA_ERR_CONNECT, "could not connect to Chromium CDP endpoint"); return 0; }
-    var s = _web_session_new(YANTRA_TP_CDP, cdp);
+    var c: YantraCdp = cdp;
+    var s = _yantra_session_new(YANTRA_KIND_WEB, YANTRA_TP_CDP, c, c);
     _yantra_register(s);
     return s;
 }
@@ -331,18 +212,18 @@ fn _web_open_cdp(port): i64 {
 # Open a WebDriver session with bounded retry. Returns a registered session or 0.
 fn _web_wd_open(port, caps): i64 {
     _wd_set_endpoint(_yantra_web_host, _yantra_web_tls, _yantra_web_pin_policy);
-    var attempt = 1;
     var n = _yantra_open_attempts_get();
     var wd = 0;
-    var go = 1;
-    while (go == 1) {
+    var attempt = 1;
+    loop {
         wd = wd_connect(port, caps);
-        if (wd != 0) { go = 0; }
-        elif (attempt >= n) { go = 0; }
-        else { _yantra_backoff(attempt); attempt = attempt + 1; }
+        if (wd != 0 || attempt >= n) { break; }
+        _yantra_backoff(attempt);
+        attempt = attempt + 1;
     }
     if (wd == 0) { _yantra_set_err(YANTRA_ERR_CONNECT, "could not create WebDriver session"); return 0; }
-    var s = _web_session_new(YANTRA_TP_WD, wd);
+    var w: YantraWd = wd;
+    var s = _yantra_session_new(YANTRA_KIND_WEB, YANTRA_TP_WD, w, w);
     _yantra_register(s);
     return s;
 }
@@ -354,6 +235,7 @@ fn _web_wd_open(port, caps): i64 {
 # for auto-teardown.
 fn yantra_web_open(browser): i64 {
     _yantra_clear_err();
+    if (browser == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null browser"); return 0; }
     _yantra_span_enter("yantra.web_open");
     var s = 0;
     if      (streq(browser, "chromium") == 1) { s = _web_open_cdp(_yantra_cdp_port); }
@@ -371,10 +253,8 @@ fn yantra_navigate(session, url): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
     _yantra_clear_err();
     _yantra_span_enter("yantra.navigate");
-    var be = yantra_session_backend(session);
-    var ok = 0;
-    if (_web_tp(session) == YANTRA_TP_CDP) { ok = cdp_navigate(be, url); }
-    else                                   { ok = wd_navigate(be, url); }
+    var t = _yantra_t(session);
+    var ok = t.navigate(url);
     if (ok == 0) { _yantra_set_err(YANTRA_ERR_NAV, "navigation failed"); }
     elif (_web_autowait(session) != 0) { _web_wait_ready(session); }
     _yantra_span_exit();
@@ -384,86 +264,125 @@ fn yantra_navigate(session, url): i64 {
 # Current page URL as a cstr, or 0.
 fn yantra_url(session): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
-    var be = yantra_session_backend(session);
-    if (_web_tp(session) == YANTRA_TP_CDP) { return cdp_eval_str(be, "location.href"); }
-    return wd_url(be);
-}
-
-# Locate an element for a WD/mobile session (auto-wait honored). Sets
-# YANTRA_ERR_NO_ELEMENT and returns 0 if not found.
-fn _web_find_or_err(session, be, selector): i64 {
-    var im = _web_is_mobile(session);
-    var elem = 0;
-    if (_web_autowait(session) != 0) { elem = _web_wd_wait_find(be, selector, im); }
-    else                             { elem = wd_find(be, _web_sel_using(selector, im), _web_sel_value(selector, im)); }
-    if (elem == 0) { _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); }
-    return elem;
+    var t = _yantra_t(session);
+    return t.url();
 }
 
 # Click the first element matching selector. With auto-wait, waits for it first.
 fn yantra_click(session, selector): i64 {
-    if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    if (_yantra_args_ok(session, selector) == 0) { return 0; }
     _yantra_clear_err();
     _yantra_span_enter("yantra.click");
-    var be = yantra_session_backend(session);
-    var r = 0;
-    if (_web_tp(session) == YANTRA_TP_CDP) {
-        if ((_web_autowait(session) == 0) || (_web_cdp_wait_selector(be, selector) == 1)) {
-            r = cdp_eval_bool(be, _web_js_click(selector));
-            if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "click failed"); }
-        } else { _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); }
-    } else {
-        var elem = _web_find_or_err(session, be, selector);
-        if (elem != 0) { r = wd_click(be, elem); if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "click failed"); } }
-    }
+    var r = _yantra_click_when(session, selector, _YANTRA_MODE_CLICK, "click failed");
     _yantra_span_exit();
     return r;
 }
 
 # No-wait opt-out: act immediately, no actionability wait.
 fn yantra_click_now(session, selector): i64 {
-    if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
-    var be = yantra_session_backend(session);
-    if (_web_tp(session) == YANTRA_TP_CDP) { return cdp_eval_bool(be, _web_js_click(selector)); }
-    var im = _web_is_mobile(session);
-    var elem = wd_find(be, _web_sel_using(selector, im), _web_sel_value(selector, im));
-    if (elem == 0) { _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); return 0; }
-    return wd_click(be, elem);
+    if (_yantra_args_ok(session, selector) == 0) { return 0; }
+    _yantra_clear_err();
+    return _yantra_click_now(session, selector, "click failed");
 }
 
 # Type text into the element matching selector. With auto-wait, waits first.
 fn yantra_type(session, selector, text): i64 {
-    if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    if (_yantra_args_ok(session, selector) == 0) { return 0; }
+    if (text == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null text"); return 0; }
     _yantra_clear_err();
     _yantra_span_enter("yantra.type");
-    var be = yantra_session_backend(session);
     var r = 0;
-    if (_web_tp(session) == YANTRA_TP_CDP) {
-        if ((_web_autowait(session) == 0) || (_web_cdp_wait_selector(be, selector) == 1)) {
-            r = cdp_eval_bool(be, _web_js_type(selector, text));
-            if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "type failed"); }
-        } else { _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); }
-    } else {
-        var elem = _web_find_or_err(session, be, selector);
-        if (elem != 0) {
-            r = wd_send_keys(be, elem, text);
-            if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "type failed"); }
-        }
+    var el = _yantra_wait_el(session, selector, _YANTRA_MODE_TYPE);
+    if (el != 0) {
+        var t = _yantra_t(session);
+        r = t.send_keys(el, text);
+        if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "type failed"); }
     }
     _yantra_span_exit();
     return r;
 }
 
+# ── element state (1.2.0) ────────────
+# Read an element instead of acting on it, so a test asserts on state without
+# dropping to eval_str. text / attr wait (auto-wait) for the selector to match;
+# is_visible / is_enabled answer at once, like Playwright's isVisible. All four
+# work on browser and mobile sessions.
+
+# The element's rendered text as a cstr: innerText in every browser (CDP and
+# WebDriver alike), W3C Get Element Text on Appium. 0 with the last error set
+# when nothing matched or the read failed.
+fn yantra_text(session, selector): i64 {
+    if (_yantra_args_ok(session, selector) == 0) { return 0; }
+    _yantra_clear_err();
+    _yantra_span_enter("yantra.text");
+    var r = 0;
+    var el = _yantra_wait_el(session, selector, _YANTRA_MODE_ATTACHED);
+    if (el != 0) {
+        var t = _yantra_t(session);
+        r = t.text(el);
+        if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "could not read element text"); }
+    }
+    _yantra_span_exit();
+    return r;
+}
+
+# The value of attribute `name` on the element, as a cstr. 0 with YANTRA_OK
+# when the element has no such attribute; 0 with the last error set when
+# nothing matched.
+fn yantra_attr(session, selector, name): i64 {
+    if (_yantra_args_ok(session, selector) == 0) { return 0; }
+    if (name == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null attribute name"); return 0; }
+    _yantra_clear_err();
+    _yantra_span_enter("yantra.attr");
+    var r = 0;
+    var el = _yantra_wait_el(session, selector, _YANTRA_MODE_ATTACHED);
+    if (el != 0) {
+        var t = _yantra_t(session);
+        r = t.attr(el, name);
+    }
+    _yantra_span_exit();
+    return r;
+}
+
+# 1 when an element matches selector and is visible now (a non-empty box and
+# visibility "visible" in a browser; Appium's displayed on mobile), else 0. No
+# wait. Nothing matching is a plain 0, not an error: it is not visible.
+fn yantra_is_visible(session, selector): i64 {
+    if (_yantra_args_ok(session, selector) == 0) { return 0; }
+    _yantra_clear_err();
+    var t = _yantra_t(session);
+    var el = t.locate(selector);
+    if (el == 0) { return 0; }
+    if (t.check(el, _YANTRA_MODE_VISIBLE) == _YANTRA_CK_READY) { return 1; }
+    return 0;
+}
+
+# 1 when the element matching selector is enabled now (not :disabled in a
+# browser; Appium's enabled on mobile), else 0. No wait. Nothing matching is 0
+# with YANTRA_ERR_NO_ELEMENT: there is no element to answer for.
+fn yantra_is_enabled(session, selector): i64 {
+    if (_yantra_args_ok(session, selector) == 0) { return 0; }
+    _yantra_clear_err();
+    var t = _yantra_t(session);
+    var el = t.locate(selector);
+    var ck = if (el == 0) { _YANTRA_CK_NONE } else { t.check(el, _YANTRA_MODE_ENABLED) };
+    if (ck == _YANTRA_CK_NONE) { _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); return 0; }
+    if (ck == _YANTRA_CK_READY) { return 1; }
+    return 0;
+}
+
 # Evaluate a JS expression in the page; string value as cstr (or 0).
 fn yantra_eval_str(session, js): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
-    return _web_eval_str(session, js);
+    var t = _yantra_t(session);
+    return t.eval_str(js);
 }
 
 # Evaluate a JS expression in the page; boolean value (1/0).
 fn yantra_eval_bool(session, js): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
-    return _web_eval_bool(session, js);
+    var t = _yantra_t(session);
+    return t.eval_bool(js);
 }
 
 # Close the session and its underlying transport. Unregisters it from the
@@ -471,8 +390,7 @@ fn yantra_eval_bool(session, js): i64 {
 fn yantra_close(session): i64 {
     if (session == 0) { return 0; }
     _yantra_unregister(session);
-    var be = yantra_session_backend(session);
-    if (_web_tp(session) == YANTRA_TP_CDP) { cdp_close(be); }
-    else                                   { wd_close(be); }
+    var t = _yantra_t(session);
+    t.close();
     return 0;
 }

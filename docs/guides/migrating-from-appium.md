@@ -97,7 +97,15 @@ yantra_tap(m, "~Add");
 | `el.click()` | `yantra_tap(m, sel)` |
 | tap without waiting | `yantra_tap_now(m, sel)` |
 | `el.send_keys(text)` | `yantra_type(m, sel, text)` |
+| `el.text` | `yantra_text(m, sel)` |
+| `el.get_attribute(name)` | `yantra_attr(m, sel, name)` |
+| `el.is_displayed()` | `yantra_is_visible(m, sel)` (no wait) |
+| `el.is_enabled()` | `yantra_is_enabled(m, sel)` (no wait) |
 | `driver.page_source` | `yantra_mobile_source(m)` |
+
+`yantra_tap` and `yantra_type` wait (up to 5 s) for the element to be displayed
+and enabled before acting, which is what an explicit `WebDriverWait` would do in
+Appium-Python.
 | `driver.quit()` | `yantra_close(m)` |
 
 ## A full test, side by side

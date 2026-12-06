@@ -37,17 +37,22 @@ yantra_tap(session, "@id/login_button");
 
 ## Modules
 
-- `src/web.cyr` — browser automation (Chromium via CDP; Firefox/WebKit via WebDriver W3C)
-- `src/mobile.cyr` — mobile automation (Android via UiAutomator2; iOS via XCUITest)
-- `src/protocol/cdp.cyr` — Chrome DevTools Protocol (WebSocket frames)
-- `src/protocol/webdriver.cyr` — W3C WebDriver JSON wire protocol
-- `src/protocol/appium.cyr` — Appium JSON-RPC dialect
+- `src/main.cyr` — selector convention, session layout, check modes
+- `src/runtime.cyr` — structured errors, session registry (auto-teardown), tracing, retry
+- `src/security.cyr` — sigil-verified TLS cert pins for remote WebDriver / Appium endpoints
+- `src/web.cyr` — browser verbs, the auto-wait loop, the element-state verbs
+- `src/mobile.cyr` — mobile verbs (Android via UiAutomator2; iOS via XCUITest, both through Appium)
+- `src/protocol/cdp.cyr` — Chrome DevTools Protocol (WebSocket frames, page JS)
+- `src/protocol/webdriver.cyr` — W3C WebDriver (and Appium) over the stdlib `sandhi` RPC layer
+- `src/protocol/transport.cyr` — the `Transport` trait every verb dispatches through, and its CDP / WebDriver impls ([ADR 0004](docs/adr/0004-transport-trait.md))
 
 ## Status
 
-**1.0.0 — stable.** The 46-verb public API is **frozen**
-([ADR 0002](docs/adr/0002-public-api-frozen-at-0.9.0-for-1.0.0.md)) — additive
-only from here. All five planned backends **live**, each gated by its own CI e2e
+**1.x — stable.** The public API is additive-only since 1.0.0
+([ADR 0002](docs/adr/0002-public-api-frozen-at-0.9.0-for-1.0.0.md)). 1.2.0 made
+auto-wait mean *actionable* (visible, stable, enabled, receives events) and added
+`yantra_text` / `yantra_attr` / `yantra_is_visible` / `yantra_is_enabled`, for 50 verbs
+([ADR 0003](docs/adr/0003-auto-wait-means-actionability.md)). All five planned backends **live**, each gated by its own CI e2e
 job:
 - **Chromium via CDP** (M1) — `yantra_web_open("chromium")`, with a Playwright
   parity benchmark.
@@ -72,8 +77,10 @@ Chromium + chromedriver + Firefox + WebKit on Linux, Android on an emulator
 Playwright / Appium comparison columns. See [the roadmap](docs/development/roadmap.md).
 
 **Docs + examples (M7), security audit + sigil-verified cert pinning (M8)** are
-done; web parity is ~3× (vs Playwright) and mobile is parity (vs Appium — both
-ride the same Appium server). Start at [`docs/guides/`](docs/guides/).
+done. On web, yantra beats Playwright on the client round trips (eval ~2.7×,
+type ~5×) and the navigate+click+assert flow (~1.35×; since 1.2.0 both clicks run
+the same actionability checks). Mobile is at parity with Appium, since both ride
+the same Appium server. Start at [`docs/guides/`](docs/guides/).
 
 **The thesis, with receipts:** [*Every other language draws the line before what
 you can see. Cyrius draws it after.*](docs/articles/draw-the-line-after.md) — why

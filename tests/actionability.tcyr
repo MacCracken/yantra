@@ -1,0 +1,258 @@
+# tests/actionability.tcyr — the 1.2.0 auto-wait and element-state verbs,
+# offline (no browser or driver needed). Runs anywhere (CI-safe).
+#
+# A scripted fake Transport stands in for CDP / WebDriver, so the real wait loop
+# (src/web.cyr `_yantra_wait_el`) and the real public verbs run against answers
+# the test chooses:
+#   - an element that becomes ready on the third check is acted on once;
+#   - one that never matches fails with NO_ELEMENT, one that matches but never
+#     passes fails with NOT_ACTIONABLE and the reason;
+#   - the deadline is time, not passes: a 60 ms check against a 300 ms budget
+#     stops near 300 ms (1.1.0's 1000-pass ceiling would have run 60 s);
+#   - the `_now` verbs and is_* never wait, and each verb asks for its mode.
+# Plus the page-JS and W3C-args builders' escaping.
+#
+# MUTATIONS (run when written, each fails the rows named):
+#   - `_yantra_wait_el` returning `el` as soon as it is located: "ready on the
+#     third check: three checks" (0 checks) and the six "matched but hidden" rows;
+#   - a 1000-pass loop that ignores the deadline: the two "it stops near the
+#     budget" / "about budget / check-time checks" rows;
+#   - `_yantra_wait_fail` reporting NO_ELEMENT for every answer: "NOT_ACTIONABLE
+#     when matched but hidden" and "the reason names hidden".
+
+include "lib/net.cyr"
+include "lib/mmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/dynlib.cyr"
+include "lib/fdlopen.cyr"
+include "lib/bayan.cyr"
+include "lib/hashmap.cyr"
+include "lib/tls.cyr"
+include "lib/ws.cyr"
+include "lib/sakshi.cyr"
+include "lib/sandhi.cyr"
+include "src/main.cyr"
+include "src/runtime.cyr"
+include "src/security.cyr"
+include "src/protocol/cdp.cyr"
+include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
+include "src/web.cyr"
+include "src/mobile.cyr"
+
+# ── the fake ────────────
+# present:     locate answers an element (1) or nothing (0)
+# ready_after: the check that first answers READY (1-based); 0 = never
+# answer:      what a check answers before then
+# delay_ms:    how long each check takes (a simulated round trip)
+struct Fake { present; ready_after; answer; delay_ms; checks; clicks; keys; last_mode; locates; }
+
+fn fake_new(present, ready_after, answer, delay_ms): i64 {
+    var f: Fake = alloc(sizeof(Fake));
+    f.present = present;
+    f.ready_after = ready_after;
+    f.answer = answer;
+    f.delay_ms = delay_ms;
+    f.checks = 0;
+    f.clicks = 0;
+    f.keys = 0;
+    f.last_mode = 0 - 1;
+    f.locates = 0;
+    return f;
+}
+
+impl Transport for Fake {
+    fn navigate(self, url): i64 { return 1; }
+    fn url(self): i64 { return "fake://"; }
+    fn eval_str(self, js): i64 { return 0; }
+    fn eval_bool(self, js): i64 { return 1; }
+    fn locate(self, sel): i64 {
+        self.locates = self.locates + 1;
+        if (self.present == 0) { return 0; }
+        return "el-1";
+    }
+    fn check(self, el, mode): i64 {
+        self.checks = self.checks + 1;
+        self.last_mode = mode;
+        if (self.delay_ms > 0) { _yantra_sleep_ms(self.delay_ms); }
+        if (self.ready_after != 0 && self.checks >= self.ready_after) { return _YANTRA_CK_READY; }
+        return self.answer;
+    }
+    fn click(self, el): i64 { self.clicks = self.clicks + 1; return 1; }
+    fn send_keys(self, el, text): i64 { self.keys = self.keys + 1; return 1; }
+    fn text(self, el): i64 { return "fake text"; }
+    fn attr(self, el, name): i64 {
+        if (streq(name, "title") == 1) { return "fake title"; }
+        return 0;
+    }
+    fn close(self): i64 { return 0; }
+}
+
+# A session (not registered for teardown) over a fresh fake.
+fn fake_session(f): i64 {
+    var t: Fake = f;
+    return _yantra_session_new(YANTRA_KIND_WEB, 99, t, t);
+}
+
+# Ready on the third check: one click, after three checks, in CLICK mode.
+fn case_ready_on_third_check(): i64 {
+    var f: Fake = fake_new(1, 3, _YANTRA_CK_MOVING, 0);
+    var s = fake_session(f);
+    assert_eq(yantra_click(s, "#b"), 1, "ready on the third check: click succeeds");
+    assert_eq(f.checks, 3, "ready on the third check: three checks");
+    assert_eq(f.clicks, 1, "ready on the third check: one click");
+    assert_eq(f.last_mode, _YANTRA_MODE_CLICK, "click checks in CLICK mode");
+    assert_eq(yantra_last_error(), YANTRA_OK, "a successful click leaves no error");
+    return 0;
+}
+
+# Never matched: NO_ELEMENT, no click.
+fn case_never_matched(): i64 {
+    var f: Fake = fake_new(0, 0, _YANTRA_CK_NONE, 0);
+    var s = fake_session(f);
+    assert_eq(yantra_click(s, "#b"), 0, "never matched: click fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NO_ELEMENT, "never matched: NO_ELEMENT");
+    assert_eq(f.clicks, 0, "never matched: no click");
+    assert(f.locates > 1, "never matched: located again each pass");
+    return 0;
+}
+
+# Matched but never visible: NOT_ACTIONABLE, with the reason.
+fn case_matched_never_visible(): i64 {
+    var f: Fake = fake_new(1, 0, _YANTRA_CK_HIDDEN, 0);
+    var s = fake_session(f);
+    assert_eq(yantra_click(s, "#b"), 0, "matched but hidden: click fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NOT_ACTIONABLE, "NOT_ACTIONABLE when matched but hidden");
+    assert_streq(yantra_last_error_str(), "element not actionable: hidden", "the reason names hidden");
+    assert_eq(f.clicks, 0, "matched but hidden: no click");
+    assert_streq(_yantra_ck_reason(_YANTRA_CK_DISABLED), "element not actionable: disabled", "reason: disabled");
+    assert_streq(_yantra_ck_reason(_YANTRA_CK_READONLY), "element not actionable: readonly", "reason: readonly");
+    assert_streq(_yantra_ck_reason(_YANTRA_CK_MOVING), "element not actionable: still moving", "reason: moving");
+    assert_streq(_yantra_ck_reason(_YANTRA_CK_OBSCURED), "element not actionable: covered by another element",
+        "reason: obscured");
+    return 0;
+}
+
+# The deadline is time, not passes: 60 ms checks against a 300 ms budget.
+fn case_deadline_is_time(): i64 {
+    var f: Fake = fake_new(1, 0, _YANTRA_CK_MOVING, 60);
+    var s = fake_session(f);
+    var t0 = clock_now_ms();
+    yantra_click(s, "#b");
+    var took = clock_now_ms() - t0;
+    assert(took >= 300, "the deadline is time: it waits the whole budget");
+    assert(took < 1000, "the deadline is time: it stops near the budget, not after 1000 passes");
+    assert(f.checks <= 7, "the deadline is time: about budget / check-time checks");
+    return 0;
+}
+
+# Auto-wait off: one pass, no waiting.
+fn case_autowait_off(): i64 {
+    var f: Fake = fake_new(1, 0, _YANTRA_CK_HIDDEN, 0);
+    var s = fake_session(f);
+    store64(s + 16, 0);
+    assert_eq(yantra_click(s, "#b"), 0, "auto-wait off: a not-ready element fails");
+    assert_eq(f.checks, 1, "auto-wait off: one check");
+    return 0;
+}
+
+# The _now opt-outs never check.
+fn case_now_verbs_never_check(): i64 {
+    var f: Fake = fake_new(1, 0, _YANTRA_CK_HIDDEN, 0);
+    var s = fake_session(f);
+    assert_eq(yantra_click_now(s, "#b"), 1, "click_now acts on a not-ready element");
+    assert_eq(yantra_tap_now(s, "#b"), 1, "tap_now acts on a not-ready element");
+    assert_eq(f.checks, 0, "the _now verbs never check");
+    assert_eq(f.clicks, 2, "the _now verbs each click once");
+    var f2: Fake = fake_new(0, 0, _YANTRA_CK_NONE, 0);
+    s = fake_session(f2);
+    assert_eq(yantra_click_now(s, "#b"), 0, "click_now with no element fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NO_ELEMENT, "click_now with no element: NO_ELEMENT");
+    return 0;
+}
+
+# Each verb asks for its own mode.
+fn case_verb_modes(): i64 {
+    var f: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    var s = fake_session(f);
+    assert_eq(yantra_type(s, "#i", "hi"), 1, "type succeeds when ready");
+    assert_eq(f.last_mode, _YANTRA_MODE_TYPE, "type checks in TYPE mode");
+    assert_eq(f.keys, 1, "type sends keys once");
+    assert_eq(yantra_tap(s, "#i"), 1, "tap succeeds when ready");
+    assert_eq(f.last_mode, _YANTRA_MODE_CLICK, "tap checks in CLICK mode");
+    assert_streq(yantra_text(s, "#i"), "fake text", "text reads the element's text");
+    assert_eq(f.last_mode, _YANTRA_MODE_ATTACHED, "text waits only for the element");
+    assert_streq(yantra_attr(s, "#i", "title"), "fake title", "attr reads the attribute");
+    assert_eq(yantra_attr(s, "#i", "nope"), 0, "attr of an absent attribute is 0");
+    assert_eq(yantra_last_error(), YANTRA_OK, "an absent attribute is not an error");
+    assert_eq(yantra_is_visible(s, "#i"), 1, "is_visible of a ready element");
+    assert_eq(f.last_mode, _YANTRA_MODE_VISIBLE, "is_visible checks in VISIBLE mode");
+    assert_eq(yantra_is_enabled(s, "#i"), 1, "is_enabled of a ready element");
+    assert_eq(f.last_mode, _YANTRA_MODE_ENABLED, "is_enabled checks in ENABLED mode");
+    return 0;
+}
+
+# is_* answer at once.
+fn case_is_verbs_answer_at_once(): i64 {
+    var f: Fake = fake_new(1, 0, _YANTRA_CK_HIDDEN, 0);
+    var s = fake_session(f);
+    assert_eq(yantra_is_visible(s, "#i"), 0, "is_visible of a hidden element is 0");
+    assert_eq(f.checks, 1, "is_visible checks once, no wait");
+    var f2: Fake = fake_new(1, 0, _YANTRA_CK_DISABLED, 0);
+    s = fake_session(f2);
+    assert_eq(yantra_is_enabled(s, "#i"), 0, "is_enabled of a disabled element is 0");
+    assert_eq(f2.checks, 1, "is_enabled checks once, no wait");
+    var f3: Fake = fake_new(0, 0, _YANTRA_CK_NONE, 0);
+    s = fake_session(f3);
+    assert_eq(yantra_is_visible(s, "#i"), 0, "is_visible with no element is 0");
+    assert_eq(yantra_last_error(), YANTRA_OK, "is_visible with no element is not an error");
+    assert_eq(yantra_is_enabled(s, "#i"), 0, "is_enabled with no element is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NO_ELEMENT, "is_enabled with no element: NO_ELEMENT");
+    return 0;
+}
+
+# Null guards.
+fn case_null_guards(): i64 {
+    var f: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    var s = fake_session(f);
+    assert_eq(yantra_text(0, "#i"), 0, "text(null session) is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NULL, "text(null session): NULL");
+    assert_eq(yantra_click(s, 0), 0, "click(null selector) is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NULL, "click(null selector): NULL");
+    assert_eq(yantra_attr(s, "#i", 0), 0, "attr(null name) is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NULL, "attr(null name): NULL");
+    return 0;
+}
+
+# Builders: the selector is JS-escaped into the page check, and the element
+# id is JSON-escaped under the W3C element key.
+fn case_builders_escape(): i64 {
+    var js = _cdp_js_check("#a\"b", 1);
+    assert(memeq(js, "(function(e,m){", 15) == 1, "page check is an immediately called function");
+    assert(strstr(js, ")(document.querySelector(\"#a\\\"b\"),1)") >= 0, "page check escapes the selector");
+    assert_streq(_wd_elem_args("x\"y"), "[{\"element-6066-11e4-a52e-4f735466cecf\":\"x\\\"y\"}]",
+        "W3C args use the web element key and escape the id");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    test_group("actionability");
+
+    assert_eq(_yantra_wait_timeout_ms, 5000, "the default auto-wait budget is 5 s");
+    _yantra_wait_timeout_ms = 300;
+    case_ready_on_third_check();
+    case_never_matched();
+    case_matched_never_visible();
+    case_deadline_is_time();
+    case_autowait_off();
+    case_now_verbs_never_check();
+    case_verb_modes();
+    case_is_verbs_answer_at_once();
+    case_null_guards();
+    case_builders_escape();
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);

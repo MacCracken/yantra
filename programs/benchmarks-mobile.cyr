@@ -42,6 +42,7 @@ include "src/runtime.cyr"
 include "src/security.cyr"
 include "src/protocol/cdp.cyr"
 include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
 include "src/web.cyr"
 include "src/mobile.cyr"
 

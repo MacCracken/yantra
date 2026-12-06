@@ -24,8 +24,10 @@ include "src/runtime.cyr"
 include "src/security.cyr"
 include "src/protocol/cdp.cyr"
 include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
 include "src/web.cyr"
 include "src/mobile.cyr"
+include "tests/e2e/web-cases.cyr"
 
 fn main() {
     alloc_init();
@@ -49,6 +51,9 @@ fn main() {
     assert(yantra_eval_bool(s, "document.querySelector(\"#c\").checked") == 0, "checkbox starts unchecked");
     assert(yantra_click(s, "#c") == 1, "click #c");
     assert(yantra_eval_bool(s, "document.querySelector(\"#c\").checked") == 1, "checkbox checked after click");
+
+    # 1.2.0: actionability, the element-state verbs, decoded strings.
+    e2e_web_cases(s, 0);
 
     yantra_close(s);
     return assert_summary();

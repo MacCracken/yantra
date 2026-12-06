@@ -10,15 +10,20 @@
 # ── structured error surface ────────────
 # Every failing verb sets a code + message; consumers read them after a 0/false
 # return instead of guessing. Cleared at the start of each top-level action.
-var YANTRA_OK           = 0;
-var YANTRA_ERR_NULL     = 1;   # null session / argument
-var YANTRA_ERR_BROWSER  = 2;   # unknown / unsupported browser or platform
-var YANTRA_ERR_CONNECT  = 3;   # could not reach the driver / CDP endpoint
-var YANTRA_ERR_SESSION  = 4;   # session create failed (driver rejected caps)
-var YANTRA_ERR_NAV      = 5;   # navigation failed
-var YANTRA_ERR_NO_ELEMENT = 6; # selector matched nothing (within the wait)
-var YANTRA_ERR_ACTION   = 7;   # click / type / eval failed at the protocol
-var YANTRA_ERR_VERIFY   = 8;   # sigil signature over a cert-pin descriptor failed
+# An enum since 1.2.0 (public vars through 1.1.0): reads are unchanged, a write
+# or `&YANTRA_ERR_*` no longer compiles.
+enum YantraError {
+    YANTRA_OK               = 0;   # no error
+    YANTRA_ERR_NULL         = 1;   # null session / argument
+    YANTRA_ERR_BROWSER      = 2;   # unknown / unsupported browser or platform
+    YANTRA_ERR_CONNECT      = 3;   # could not reach the driver / CDP endpoint
+    YANTRA_ERR_SESSION      = 4;   # session create failed (driver rejected caps)
+    YANTRA_ERR_NAV          = 5;   # navigation failed
+    YANTRA_ERR_NO_ELEMENT   = 6;   # selector matched nothing (within the wait)
+    YANTRA_ERR_ACTION       = 7;   # click / type / eval failed at the protocol
+    YANTRA_ERR_VERIFY       = 8;   # sigil signature over a cert-pin descriptor failed
+    YANTRA_ERR_NOT_ACTIONABLE = 9; # matched, but never visible / enabled / stable / hittable in the wait
+}
 
 var _yantra_err_code = 0;
 var _yantra_err_msg  = 0;
@@ -78,7 +83,7 @@ fn _yantra_span_exit(): i64 {
 # by tearing down every registered session at exit. Consumers use
 # `yantra_exit(code)` instead of `syscall(60, code)` (or call
 # `yantra_teardown_all()` directly). Fixed slot array; freed slots are reused.
-var _YANTRA_MAX_SESSIONS = 64;
+const _YANTRA_MAX_SESSIONS = 64;
 var _yantra_sessions = 0;
 fn _yantra_reg_init(): i64 {
     if (_yantra_sessions == 0) {
@@ -89,36 +94,27 @@ fn _yantra_reg_init(): i64 {
 }
 fn _yantra_register(s): i64 {
     _yantra_reg_init();
-    var i = 0;
-    var done = 0;
-    while (i < _YANTRA_MAX_SESSIONS) {
-        if (done == 0) {
-            if (load64(_yantra_sessions + i * 8) == 0) {
-                store64(_yantra_sessions + i * 8, s);
-                done = 1;
-            }
+    for (var i = 0; i < _YANTRA_MAX_SESSIONS; i = i + 1) {
+        if (load64(_yantra_sessions + i * 8) == 0) {
+            store64(_yantra_sessions + i * 8, s);
+            break;
         }
-        i = i + 1;
     }
     return 0;
 }
 fn _yantra_unregister(s): i64 {
     if (_yantra_sessions == 0) { return 0; }
-    var i = 0;
-    while (i < _YANTRA_MAX_SESSIONS) {
+    for (var i = 0; i < _YANTRA_MAX_SESSIONS; i = i + 1) {
         if (load64(_yantra_sessions + i * 8) == s) { store64(_yantra_sessions + i * 8, 0); }
-        i = i + 1;
     }
     return 0;
 }
 # Count of currently-registered (open) sessions.
 fn yantra_open_session_count(): i64 {
     if (_yantra_sessions == 0) { return 0; }
-    var i = 0;
     var n = 0;
-    while (i < _YANTRA_MAX_SESSIONS) {
+    for (var i = 0; i < _YANTRA_MAX_SESSIONS; i = i + 1) {
         if (load64(_yantra_sessions + i * 8) != 0) { n = n + 1; }
-        i = i + 1;
     }
     return n;
 }

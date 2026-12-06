@@ -21,26 +21,29 @@ Additive and non-breaking — the frozen surface only *grows* (new verbs are min
 bumps; nothing renamed or removed without a 2.0 conversation). Roughly in
 priority order:
 
-### Full actionability auto-waiting
-The biggest remaining quality win. Today every action waits for element
-*existence* + `readyState`; Playwright's deeper guarantee — wait for **visible +
-stable (not animating) + enabled** before acting — isn't there yet. It's the one
-place the web `click` benchmark isn't apples-to-apples with Playwright (see the
-caveat in state.md Benchmarks). Land it *inside* the existing auto-wait so
-consumers get it for free; the `*_now` verbs stay the explicit opt-out. Pure
-library work, no new required surface.
+Shipped in 1.2.0 and struck here (git history keeps the text; CHANGELOG [1.2.0]):
+- full actionability auto-waiting ([ADR 0003](../adr/0003-auto-wait-means-actionability.md));
+- the Safari e2e (`tests/e2e/safari-smoke.tcyr`, the gating `e2e-safari` CI job);
+- the element-state verbs `yantra_text` / `yantra_attr` / `yantra_is_visible` /
+  `yantra_is_enabled`.
 
-### Safari live coverage
-`yantra_web_open("safari")` is routed through safaridriver but is the one backend
-without a live green e2e. Add a Safari e2e on the macOS path (ecb / a macOS CI
-job, `sudo safaridriver --enable`) so all six web/mobile targets are verified, not
-just five.
-
-### Richer element-state verbs (additive)
-Query/assert helpers the actionability work naturally surfaces — e.g.
-`yantra_is_visible` / `yantra_text` / `yantra_attr` — so consumers assert on
-element state without dropping to `eval_str`. Additive verbs only; keeps tests
-reading as intent, not JS.
+### 1.2.1 — the P(-1) sweep
+Scheduled: a deep code audit, hardening, refactor, optimization sweep and repairs
+(audit findings in `docs/audit/YYYY-MM-DD-audit.md`). Noted during 1.2.0, out of its
+scope:
+- **`text:` selectors on the web path.** `_wd_sel_value` builds
+  `//*[contains(text(),'<text>')]` with the text unescaped, so an apostrophe breaks
+  the XPath. (The mobile `UiSelector` path escapes.)
+- **CDP clicks are JS `click()`.** The 1.2.0 hit test makes them land only where a
+  user's could, but they are still untrusted events (`isTrusted` false). Real input
+  over `Input.dispatchMouseEvent` is a decision to make, not a repair.
+- **Element verbs over CDP look the element up again for each round trip** (check,
+  then act). A detach between the two shows up as an ACTION failure instead of a
+  re-wait.
+- **The click's stability check costs two animation frames** (~33 ms at 60 Hz;
+  Playwright's costs the same). A candidate optimization: skip the frames when
+  nothing on the page is animating. It must still catch JS-driven movement,
+  which `getAnimations()` doesn't report. Measure before and after.
 
 ### Consumer-driven polish
 The first downstream adopter (an AGNOS project leaving Playwright/Appium — owl /
@@ -81,23 +84,34 @@ A real v2 scoping is a later conversation. Parked directions, biggest first:
 
 ---
 
-## cyrius 6.7.x language adoption (later; the pin is already 6.7.18)
+## cyrius 6.7.x language adoption — done in 1.2.0
 
-Placed here by the W2 stdlib wave (2026-10-08), which took only the defects. The
-cyrius pin-move notes that stood here (6.6.6, 6.6.16, 6.6.17 and the two from 6.6.20)
-were all adopted by 1.0.9 or had gone stale, and are struck (git history keeps the text;
-the 1.0.9 CHANGELOG entry records what was adopted). The TCP_NODELAY-on-Windows item is
-struck too: 1.0.11 adopted cyrius 6.7.9's `sock_set_nodelay`.
+All four items landed in 1.2.0 and are struck (git history keeps the text):
+- `loop` / `break` replace the emulated breaks;
+- if-expressions at the assign-in-both-branches sites;
+- `YANTRA_ERR_*` is an enum, and the kind / flag / transport tags are `const`;
+- the `Transport` trait ([ADR 0004](../adr/0004-transport-trait.md)).
 
-- **`loop` and real `break`.** The wait and retry loops emulate `break` with a flag or a
-  `tries = LIMIT; continue;` (CLAUDE.md's old "`break` with `var` declarations is
-  unreliable" rule). Re-check that rule against the 6.7.x compiler, then sweep to
-  `loop { … break; }` / `break`.
-- **if-expressions.** The W2 survey counted four assign-in-both-branches sites that could
-  become if-expressions. Optional and cosmetic.
-- **Public consts or an enum.** `YANTRA_ERR_*` and the kind / transport tags are public
-  vars. Making them `const` (or an enum) changes the kind of public names, so it waits
-  for a minor.
-- **A Transport trait.** CDP, WebDriver and Appium share a session shape. Once cyrius
-  ships `dyn`, a trait could replace the transport-tag dispatch in `web.cyr` /
-  `mobile.cyr` without touching the public verbs.
+## Repair after cyrius fixes (filed 2026-12-06, during 1.2.0)
+
+Workarounds that 1.2.0 carries for cyrius 6.7.18 gaps. Undo each one in the release that
+moves the pin to the cyrius version that fixes it, and strike the item here.
+
+- **Each `impl Transport` back beside its protocol.** `cyrius lint` checks one module
+  alone, and refuses an `impl` whose trait another module declares. So the trait, the
+  session struct and both impls (CDP, WebDriver) share `src/protocol/transport.cyr`. Once
+  lint accepts the cross-module shape:
+  - move `impl Transport for YantraCdp` into `cdp.cyr`, and the `YantraWd` impl into
+    `webdriver.cyr`;
+  - move the trait and `YantraSession` to `main.cyr`;
+  - drop `transport.cyr` from `[lib] modules` and from every include list (tests,
+    `tests/e2e/`, `programs/`);
+  - update ADR 0004 and the module notes in CLAUDE.md / state.md.
+
+  cyrius `docs/development/issues/2026-12-06-lint-refuses-impl-of-a-sibling-module-trait.md`.
+- **`_yantra_t` returns the dyn field directly.** cyrius refuses `return s.t;` for a
+  `dyn` field, although its guide lists a field as a return source. So `_yantra_t`
+  (`transport.cyr`) copies the field into a local first. Once fixed, write
+  `return s.t;`.
+
+  cyrius `docs/development/issues/2026-12-06-return-of-a-dyn-field-is-refused.md`.

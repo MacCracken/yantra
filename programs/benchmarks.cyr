@@ -46,6 +46,7 @@ include "src/runtime.cyr"
 include "src/security.cyr"
 include "src/protocol/cdp.cyr"
 include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
 include "src/web.cyr"
 include "src/mobile.cyr"
 
@@ -56,7 +57,8 @@ var _bsess = 0;
 # Zero-arg wrappers over the global session (Cyrius has no closures).
 fn _bm_nav()   { return yantra_navigate(_bsess, _BDATA); }
 fn _bm_eval()  { return yantra_eval_bool(_bsess, "(document.querySelector(\"#c\")!=null)"); }
-fn _bm_click() { return yantra_click_now(_bsess, "#c"); }
+fn _bm_click_now() { return yantra_click_now(_bsess, "#c"); }
+fn _bm_click() { return yantra_click(_bsess, "#c"); }
 fn _bm_type()  { return yantra_type(_bsess, "#n", "x"); }
 fn _bm_flow() {
     yantra_navigate(_bsess, _BDATA);
@@ -98,7 +100,8 @@ fn main() {
     println("yantra (Chromium/CDP), per-operation round trip:");
     _bm_run("web.navigate(data)",            &_bm_nav,   50);
     _bm_run("web.eval(querySelector)",       &_bm_eval, 100);
-    _bm_run("web.click_now",                 &_bm_click,100);
+    _bm_run("web.click_now",                 &_bm_click_now, 100);
+    _bm_run("web.click (actionable)",        &_bm_click, 100);
     _bm_run("web.type",                      &_bm_type, 100);
     _bm_run("flow: navigate+click+assert",   &_bm_flow,  30);
 

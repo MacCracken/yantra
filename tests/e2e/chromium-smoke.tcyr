@@ -29,8 +29,10 @@ include "src/runtime.cyr"
 include "src/security.cyr"
 include "src/protocol/cdp.cyr"
 include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
 include "src/web.cyr"
 include "src/mobile.cyr"
+include "tests/e2e/web-cases.cyr"
 
 fn main() {
     alloc_init();
@@ -63,6 +65,9 @@ fn main() {
     # Auto-wait opt-out path still resolves a present element.
     assert(yantra_click_now(s, "#c") == 1, "click_now toggles back");
     assert(yantra_eval_bool(s, "document.querySelector(\"#c\").checked") == 0, "checkbox unchecked again");
+
+    # 1.2.0: actionability, the element-state verbs, decoded strings.
+    e2e_web_cases(s, 1);
 
     yantra_close(s);
     return assert_summary();

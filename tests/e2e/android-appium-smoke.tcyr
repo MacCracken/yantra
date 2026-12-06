@@ -32,6 +32,7 @@ include "src/runtime.cyr"
 include "src/security.cyr"
 include "src/protocol/cdp.cyr"
 include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
 include "src/web.cyr"
 include "src/mobile.cyr"
 
@@ -48,6 +49,18 @@ fn main() {
     var src = yantra_mobile_source(s);
     assert(src != 0, "page source (UiAutomator2) is non-null");
     assert(strlen(src) > 100, "source is a substantial UiAutomator2 hierarchy");
+    # 1.2.0: the XML is decoded (1.1.0 returned the raw JSON token, `\"` and all).
+    assert(strstr(src, "<hierarchy") >= 0, "source is the UiAutomator2 <hierarchy> document");
+    assert(strstr(src, "\\\"") < 0, "source has no JSON-escaped quotes left in it");
+
+    # 1.2.0 element state: the row the tap below will hit is displayed and
+    # enabled, and its attributes and a label's text read back.
+    var row = "//*[@clickable=\"true\"]";
+    assert(yantra_is_visible(s, row) == 1, "first clickable element is displayed");
+    assert(yantra_is_enabled(s, row) == 1, "first clickable element is enabled");
+    assert_streq(yantra_attr(s, row, "clickable"), "true", "attr reads UiAutomator2's clickable");
+    assert(yantra_text(s, "//android.widget.TextView") != 0, "text of a TextView");
+    assert(yantra_is_visible(s, "@id/yantra.no.such.view") == 0, "is_visible of nothing is 0");
 
     # Tap the first clickable element (xpath → wd_find + wd_click on a real
     # native widget). Version-independent: Settings always has clickable rows.

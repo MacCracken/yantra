@@ -1,0 +1,98 @@
+# src/protocol/transport.cyr — the Transport trait and its impls.
+#
+# What a protocol backend does for the public verbs. CDP (cdp.cyr) and W3C
+# WebDriver / Appium (webdriver.cyr) each implement it; a session holds its
+# backend as a `dyn Transport`, so a verb in web.cyr / mobile.cyr is written
+# once and a new protocol is a new impl here, not a new branch in every verb.
+# ADR 0004.
+#
+# The trait and every impl share this one module because cyrius 6.7.18's
+# `cyrius lint` (which checks a module alone) refuses an `impl` whose trait is
+# declared in a sibling module (cyrius docs/development/issues/
+# 2026-12-06-lint-refuses-impl-of-a-sibling-module-trait.md). A new protocol
+# therefore lands as its own file under src/protocol/ plus its impl here.
+#
+# An element reference (`el`) is whatever the transport addresses elements by:
+# the selector itself for CDP, the W3C element id for WebDriver. `locate` makes
+# one attempt (no waiting); web.cyr owns the auto-wait loop. `check` answers one
+# _YANTRA_CK_* (src/main.cyr) for a `_YANTRA_MODE_*`.
+#
+# No `include` directives (bundle-safe). Follows cdp.cyr and webdriver.cyr in
+# the `[lib] modules` order, ahead of web.cyr and mobile.cyr.
+
+trait Transport {
+    fn navigate(self, url): i64;          # 1 on success
+    fn url(self): i64;                    # current URL cstr, or 0
+    fn eval_str(self, js): i64;           # a bare JS expression's string value, or 0
+    fn eval_bool(self, js): i64;          # a bare JS expression's truth, 1/0
+    fn locate(self, sel): i64;            # an element reference, or 0
+    fn check(self, el, mode): i64;        # one _YANTRA_CK_* answer for `el` under `mode`
+    fn click(self, el): i64;              # 1 on success
+    fn send_keys(self, el, text): i64;    # 1 on success
+    fn text(self, el): i64;               # rendered text cstr, or 0
+    fn attr(self, el, name): i64;         # attribute value cstr, or 0 when absent
+    fn close(self): i64;
+}
+
+# ── session ────────────
+# The layout src/main.cyr documents: +0 … +24 are what yantra_session_kind /
+# _backend / _flags read; +32 is the backend again, as its Transport.
+struct YantraSession { kind; backend; flags; tp; t: dyn Transport; }
+
+# A new session with auto-wait on, holding `t` (the same handle as `backend`,
+# typed as the Transport it implements).
+fn _yantra_session_new(kind, tp, backend, t: dyn Transport): i64 {
+    var s: YantraSession = alloc(sizeof(YantraSession));
+    s.kind = kind;
+    s.backend = backend;
+    s.flags = YANTRA_FLAG_AUTOWAIT;
+    s.tp = tp;
+    s.t = t;
+    return s;
+}
+
+# The session's transport. Copied through a local: cyrius 6.7.18 refuses
+# `return s.t;` though its guide lists a dyn field as a return source
+# (cyrius docs/development/issues/2026-12-06-return-of-a-dyn-field-is-refused.md).
+fn _yantra_t(session): dyn Transport {
+    var s: YantraSession = session;
+    var t: dyn Transport = s.t;
+    return t;
+}
+
+# ── CDP ────────────
+# The element reference is the selector: `locate` costs no round trip, and
+# `check` answers _YANTRA_CK_NONE when nothing matches.
+impl Transport for YantraCdp {
+    fn navigate(self, url): i64 { return cdp_navigate(self, url); }
+    fn url(self): i64 { return cdp_eval_str(self, "location.href"); }
+    fn eval_str(self, js): i64 { return cdp_eval_str(self, js); }
+    fn eval_bool(self, js): i64 { return cdp_eval_bool(self, js); }
+    fn locate(self, sel): i64 { return sel; }
+    fn check(self, el, mode): i64 { return cdp_eval_int(self, _cdp_js_check(el, mode)); }
+    fn click(self, el): i64 { return cdp_eval_bool(self, _cdp_js_click(el)); }
+    fn send_keys(self, el, text): i64 { return cdp_eval_bool(self, _cdp_js_type(el, text)); }
+    fn text(self, el): i64 { return cdp_eval_str(self, _cdp_js_text(el)); }
+    fn attr(self, el, name): i64 { return cdp_eval_str(self, _cdp_js_attr(el, name)); }
+    fn close(self): i64 { return cdp_close(self); }
+}
+
+# ── WebDriver / Appium ────────────
+# The element reference is the W3C element id from `locate` (one find). The
+# handle's `mobile` flag picks the locator dialect.
+impl Transport for YantraWd {
+    fn navigate(self, url): i64 { return wd_navigate(self, url); }
+    fn url(self): i64 { return wd_url(self); }
+    fn eval_str(self, js): i64 { return wd_eval_str(self, js); }
+    fn eval_bool(self, js): i64 { return wd_eval_bool(self, js); }
+    fn locate(self, sel): i64 {
+        var m = wd_is_mobile(self);
+        return wd_find(self, _wd_sel_using(sel, m), _wd_sel_value(sel, m));
+    }
+    fn check(self, el, mode): i64 { return wd_check(self, el, mode); }
+    fn click(self, el): i64 { return wd_click(self, el); }
+    fn send_keys(self, el, text): i64 { return wd_send_keys(self, el, text); }
+    fn text(self, el): i64 { return wd_text(self, el); }
+    fn attr(self, el, name): i64 { return wd_attr(self, el, name); }
+    fn close(self): i64 { return wd_close(self); }
+}

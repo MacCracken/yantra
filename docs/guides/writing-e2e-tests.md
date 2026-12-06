@@ -13,15 +13,53 @@ write `sleep`s:
 ```cyrius
 var s = yantra_web_open("chromium");
 yantra_navigate(s, url);          # waits for document.readyState
-yantra_click(s, "#submit");       # waits for #submit to exist, then clicks
-yantra_type(s, "#name", "alice"); # waits for #name, then types
+yantra_click(s, "#submit");       # waits until #submit is clickable, then clicks
+yantra_type(s, "#name", "alice"); # waits until #name is typeable, then types
 ```
 
+What each verb waits for (since 1.2.0;
+[ADR 0003](../adr/0003-auto-wait-means-actionability.md)):
+
+| Verb | Waits until the element is |
+|------|----------------------------|
+| `yantra_click`, `yantra_tap` | visible, stable (not animating), enabled, and not covered by another element |
+| `yantra_type` | visible, enabled, and not read-only |
+| `yantra_text`, `yantra_attr` | present |
+
+On mobile, "visible" and "enabled" are Appium's `displayed` and `enabled`; there
+is no stability or covered check.
+
+The wait gives up after **5 seconds**, and the error says why:
+- `YANTRA_ERR_NO_ELEMENT` — nothing matched the selector;
+- `YANTRA_ERR_NOT_ACTIONABLE` — something matched but never became actionable.
+  `yantra_last_error_str()` names the reason: `hidden`, `disabled`, `readonly`,
+  `still moving`, or `covered by another element`.
+
 When you genuinely want no-wait semantics (asserting something is *already*
-absent, testing a race), use the explicit opt-out:
+absent, testing a race, clicking an element a user couldn't), use the explicit
+opt-out:
 
 - `yantra_click_now(session, selector)` — click without the actionability wait.
 - `yantra_tap_now(session, selector)` — the mobile equivalent.
+
+## Reading element state
+
+Assert on what the page shows without writing JavaScript. These work on browser
+and mobile sessions alike:
+
+```cyrius
+assert_streq(yantra_text(s, "#flash"), "Saved", "flash message");   # waits for #flash
+assert_streq(yantra_attr(s, "#save", "aria-busy"), "false", "not busy");
+assert(yantra_is_visible(s, "#spinner") == 0, "spinner gone");      # no wait
+assert(yantra_is_enabled(s, "#submit") == 1, "submit enabled");     # no wait
+```
+
+- `yantra_text` returns the rendered text: `innerText` in a browser, the
+  element's text on Appium.
+- `yantra_attr` returns 0, with no error, when the attribute is absent.
+- `yantra_is_visible` / `yantra_is_enabled` answer at once, without waiting.
+  - `is_visible` of a selector that matches nothing is a plain 0.
+  - `is_enabled` of one sets `YANTRA_ERR_NO_ELEMENT`.
 
 Tune the open/connect retry (driver still starting, connection reset) with
 `yantra_set_open_retry(attempts, backoff_ms)` (default 4 × 150ms linear backoff).

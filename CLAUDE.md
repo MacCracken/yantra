@@ -58,14 +58,16 @@ CYRIUS_DCE=1 cyrius build programs/smoke.cyr build/yantra-smoke  # release-parit
 
 Module responsibilities (file list in `state.md`):
 
-- **`src/main.cyr`** — Session / Selector / Action / Assertion primitives shared across backends. Dispatch to the right protocol implementation
-- **`src/web.cyr`** — browser automation public API
-- **`src/mobile.cyr`** — mobile automation public API
-- **`src/protocol/cdp.cyr`** — Chrome DevTools Protocol (WebSocket frames + JSON message pump)
-- **`src/protocol/webdriver.cyr`** — W3C WebDriver JSON wire protocol
-- **`src/protocol/appium.cyr`** — Appium JSON-RPC dialect (UiAutomator2 + XCUITest drivers)
+- **`src/main.cyr`** — Selector convention, Session layout, the check modes/answers shared across backends
+- **`src/runtime.cyr`** — structured errors, session registry (auto-teardown), tracing, retry
+- **`src/security.cyr`** — sigil-verified TLS cert pins
+- **`src/web.cyr`** — browser automation public API, the auto-wait loop, the element-state verbs
+- **`src/mobile.cyr`** — mobile automation public API (Appium sessions)
+- **`src/protocol/cdp.cyr`** — Chrome DevTools Protocol (WebSocket frames + JSON message pump, page JS)
+- **`src/protocol/webdriver.cyr`** — W3C WebDriver JSON wire protocol (Appium rides it, via sandhi)
+- **`src/protocol/transport.cyr`** — the `Transport` trait and its CDP / WebDriver impls ([ADR 0004](docs/adr/0004-transport-trait.md))
 
-Backend selection happens in `web.cyr` / `mobile.cyr`; protocol code never escapes the `protocol/` directory. If a new transport lands (BiDi, CDP v2, future Appium), it's a new file under `protocol/`, not a rewrite of the public surface.
+Backend selection happens in `web.cyr` / `mobile.cyr`; every verb dispatches through the session's `dyn Transport`, and protocol code never escapes the `protocol/` directory. If a new transport lands (BiDi, CDP v2, a native mobile agent), it's a new file under `protocol/` plus its `impl Transport`, not a rewrite of the public surface. (The impls share `transport.cyr` only because cyrius's per-module lint refuses a cross-module `impl`; see the roadmap's "Repair after cyrius fixes".)
 
 ## Key Constraints
 
@@ -128,7 +130,8 @@ Backend selection happens in `web.cyr` / `mobile.cyr`; protocol code never escap
 - `&&` / `||` short-circuit; mixed in one expression requires parens
 - No closures — use named functions
 - No negative literals — write `(0 - N)`
-- `break` in `while` loops with `var` declarations is unreliable — use flag + `continue`
+- Use `break` / `loop { }` for early exits, `var` declarations in the body included (verified on cyrius 6.7.18 for x86_64, aarch64 and PE; the old "`break` with `var` is unreliable" rule is retired). Don't emulate `break` with flags or `tries = LIMIT; continue;`
+- Public constants are `const` or `enum` members, never `var` (a consumer can't assign to them); a value tests must change stays a private `var`
 - Test exit pattern: `syscall(60, assert_summary())`
 - All struct fields are 8-byte slots unless explicitly packed
 

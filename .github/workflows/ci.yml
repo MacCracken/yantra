@@ -53,6 +53,7 @@ jobs:
           cyrius test tests/cdp_nodelay.tcyr
           cyrius test tests/open_retry_backoff.tcyr
           cyrius test tests/cdp_close_once.tcyr
+          cyrius test tests/actionability.tcyr
 
       - name: Benchmarks
         run: cyrius bench tests/yantra.bcyr
@@ -238,6 +239,35 @@ jobs:
 
       - name: Run E2E (WebKit)
         run: cyrius test tests/e2e/webkit-smoke.tcyr
+
+  e2e-safari:
+    name: E2E (Safari / safaridriver)
+    runs-on: macos-latest
+    needs: [build-and-test]
+    # 1.2.0: the one web target that had no live e2e. Gating, like the other
+    # web jobs. Safari has no headless mode; the hosted macOS runner has a GUI
+    # session and passwordless sudo, which `safaridriver --enable` needs.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Cyrius
+        uses: ./.github/actions/setup-cyrius
+
+      - name: Sync vendored lib
+        run: cyrius lib sync --full
+
+      - name: Launch safaridriver
+        run: |
+          sudo safaridriver --enable
+          safaridriver -p 4445 >/tmp/safaridriver.log 2>&1 &
+          for i in $(seq 1 50); do
+            curl -sf --max-time 2 http://127.0.0.1:4445/status >/dev/null 2>&1 && break
+            sleep 0.3
+          done
+          curl -sf http://127.0.0.1:4445/status || { echo "safaridriver did not come up"; cat /tmp/safaridriver.log; exit 1; }
+
+      - name: Run E2E (Safari)
+        run: cyrius test tests/e2e/safari-smoke.tcyr
 
   e2e-android:
     name: E2E (Android / UiAutomator2)

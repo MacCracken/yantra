@@ -2,6 +2,190 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.0] - 2026-12-06
+
+Minor release: the roadmap release. It ships the three 1.x roadmap items (actionability
+auto-wait, the Safari e2e, the element-state verbs) and the cyrius 6.7.x adoption list (enum /
+`const`, `loop` / `break`, if-expressions, the `Transport` trait). The pin stays at cyrius
+**6.7.18**. Decisions: [ADR 0003](docs/adr/0003-auto-wait-means-actionability.md) and
+[ADR 0004](docs/adr/0004-transport-trait.md).
+
+### Breaking
+
+Nothing is renamed or removed, and every verb keeps its signature. Three behaviour changes can
+still fail an existing test:
+
+- **Auto-wait now waits for the element to be actionable, not just to exist.** A click or tap on
+  a hidden, disabled, still-animating or covered element, or a type into a disabled or
+  read-only one, now waits up to 5 s. It then fails with `YANTRA_ERR_NOT_ACTIONABLE` where it
+  used to act.
+  - Over CDP it used to dispatch a JS `click()` / set `.value` regardless.
+  - Over WebDriver the driver refused the call ("not interactable" / "click intercepted") and
+    yantra reported `YANTRA_ERR_ACTION`.
+  - **Migrate:** wait for the state your test meant, or use `yantra_click_now` /
+    `yantra_tap_now` to act without the checks.
+- **`YANTRA_ERR_*` / `YANTRA_OK` are `enum YantraError` members, and the other public tags are
+  `const`.** The tags are `YANTRA_KIND_WEB`, `YANTRA_KIND_MOBILE`, `YANTRA_FLAG_AUTOWAIT`,
+  `YANTRA_TP_CDP` and `YANTRA_TP_WD`. Reading them is unchanged.
+  - Assigning to one, or taking its address (`&YANTRA_ERR_NULL`), no longer compiles.
+  - A consumer's own top-level `var` of the same name now clashes.
+  - **Migrate:** use a variable of your own.
+- **Consumers who include the `src/` modules directly** (not `dist/yantra.cyr`) must add
+  `include "src/protocol/transport.cyr"` after `src/protocol/webdriver.cyr`. The bundle already
+  carries it.
+
+### Added
+
+- **`yantra_text(s, sel)`** — the element's rendered text: `innerText` in every browser (CDP
+  evaluates it, WebDriver runs it through execute), W3C Get Element Text on Appium. It waits for
+  the selector to match. WebDriver's own Get Element Text isn't used for browsers because the
+  drivers disagree: safaridriver drops a `<br>`'s newline and chromedriver keeps it
+  ([architecture 006](docs/architecture/006-safaridriver-must-launch-safari.md)).
+- **`yantra_attr(s, sel, name)`** — an attribute's value. It waits for the selector to match,
+  and returns 0 with `YANTRA_OK` when the attribute is absent.
+- **`yantra_is_visible(s, sel)` / `yantra_is_enabled(s, sel)`** — 1/0 at once, with no wait.
+  Nothing matching is a plain 0 for `is_visible`, and 0 with `YANTRA_ERR_NO_ELEMENT` for
+  `is_enabled`. The verb count goes 46 → 50.
+- **`YANTRA_ERR_NOT_ACTIONABLE` (9).** `yantra_last_error_str()` names the reason: `hidden`,
+  `disabled`, `readonly`, `still moving`, or `covered by another element`.
+- **The Safari e2e:** `tests/e2e/safari-smoke.tcyr` (the WebDriver flow plus the shared cases,
+  through safaridriver on 4445) and a gating `e2e-safari` CI job on macos-latest. **44/44 live
+  on ecb** (Safari 27.2). Quit Safari before a local run: safaridriver must launch Safari itself
+  ([architecture 006](docs/architecture/006-safaridriver-must-launch-safari.md)).
+- **`tests/actionability.tcyr`** (60 rows, offline, in CI) drives the real wait loop and every
+  verb through a scripted fake `Transport`:
+  - ready on the third check;
+  - NO_ELEMENT vs NOT_ACTIONABLE, with the reason;
+  - a 60 ms check against a 300 ms budget stops near 300 ms;
+  - `_now` and `is_*` never wait;
+  - each verb's check mode;
+  - the builders' escaping.
+
+  Three mutations were run, and each fails the rows it names in the file's header.
+- **`tests/e2e/web-cases.cyr`**, run by every web smoke (Chromium, Chrome, Firefox, WebKit,
+  Safari). Each case schedules a change 200 ms out and checks that the verb waited for it:
+  - a button shown later;
+  - an input enabled later;
+  - a button that animates for 400 ms;
+  - a button under an overlay that is then removed.
+
+  Each case records what was true when its event landed, because over CDP a JS click lands on
+  a hidden button and a value lands in a disabled input. Also covered:
+  - a never-visible button fails with NOT_ACTIONABLE "hidden" at ~5 s;
+  - over CDP, `click_now` still clicks it;
+  - the four new verbs;
+  - decoded `eval_str`.
+
+  With every check forced to READY (1.1.0's wait), the CDP smoke fails 16 rows and the
+  chromedriver smoke 14.
+- **Android / iOS smokes:** the tapped row is displayed and enabled; `attr` and `text` read back;
+  `is_visible` of nothing is 0; the page source is decoded XML.
+
+### Changed
+
+- **How the wait checks, per mode:**
+  - **click / tap:** visible, stable (the same box on two consecutive animation frames), enabled
+    (not `:disabled`), and receives events (`elementFromPoint` at the centre is the element, a
+    descendant of it, or a label for it, after scrolling it into view);
+  - **type:** visible, enabled, and not `readOnly`.
+
+  On the web it is one page-JS function for both transports: CDP runs it on
+  `document.querySelector`, WebDriver through `execute/sync` with the element as
+  `arguments[0]`. Appium reads `/displayed` and `/enabled` (two round trips, with no stability
+  or hit test).
+- **The wait is a 5 s deadline on the monotonic clock.** Through 1.1.0 it was 1000 passes 5 ms
+  apart, which is 5 s only when a pass costs nothing. With a round trip per pass, a wait could
+  run far longer. `_web_wait_ready` uses the same deadline.
+- **Verbs dispatch through a `Transport` trait** (ADR 0004). Each session holds its protocol
+  handle as a `dyn Transport`, and each verb has one body.
+  - A session is 48 bytes, not 32. Offsets +0 to +24 are unchanged, so `yantra_session_kind` /
+    `_backend` / `_flags` read what they always did.
+  - The trait, `YantraSession` and both impls are in the new `src/protocol/transport.cyr`
+    (`[lib] modules`: … webdriver → **transport** → web …). One module only because cyrius
+    6.7.18's per-module lint refuses a cross-module `impl`.
+  - The WebDriver locator dialect moved to `webdriver.cyr` (`_wd_sel_*`), and the CDP page-JS
+    builders to `cdp.cyr` (`_cdp_js_*`).
+- **The `_now` verbs and `yantra_tap_now` set the last error.**
+  - `NO_ELEMENT` when nothing matched (over WebDriver / Appium);
+  - `ACTION` when the act failed;
+  - `NULL` for a null session or selector.
+
+  Through 1.1.0, `yantra_tap_now` set none of these.
+- **Null arguments set `YANTRA_ERR_NULL` where they used to reach the protocol:** a null
+  selector to any element verb, a null text to `yantra_type`, a null browser to
+  `yantra_web_open`.
+- **6.7.x syntax:**
+  - `loop` / `break` replace the emulated breaks (`tries = LIMIT; continue;`, `go` / `done` /
+    `found` flags);
+  - classic `for` loops in the registry;
+  - if-expressions in the locator choice and the wait.
+- **`cdp_eval_str` returns 0 for a value that isn't a string** (null, undefined, a number), as
+  WebDriver's path now does.
+- **Benchmarks** (re-measured, Chromium 158, Playwright 1.65.2 on the same box):
+  - click ~33.3 ms vs ~33.5 ms, now at parity, since both run the actionability checks;
+  - the navigate+click+assert flow ~49.8 ms vs ~67.3 ms (~1.35×);
+  - eval ~2.7×, type ~5×.
+
+  Through 1.1.0 the flow read ~3×, because yantra's click skipped those checks. state.md, the
+  README and a dated correction note in `docs/articles/draw-the-line-after.md` say so. iOS on
+  ecb: source ~458 ms and one tap ~1.10 s, both the same as June.
+- **`scripts/ci/no-undefined-fns.sh`:** the floor goes 19 → 22 files.
+- **CLAUDE.md:** the "`break` with `var` is unreliable" convention is retired (verified on 6.7.18
+  for x86_64, aarch64 and PE). The module list gains `transport.cyr` and loses the never-written
+  `appium.cyr`.
+- **Roadmap:** the three 1.x items and the 6.7.x list are struck. There is a new § 1.2.1 (the
+  P(-1) sweep, seeded with what 1.2.0 noticed) and a new § "Repair after cyrius fixes".
+- `yantra_version()` returns `"1.2.0"`.
+
+### Fixed
+
+- **WebDriver and Appium string values came back as raw JSON tokens.** `yantra_eval_str`,
+  `yantra_url` and `yantra_mobile_source` read the response's `value` with
+  `sandhi_json_get_string`, which returns the token's bytes:
+  - escapes stay undecoded (`a\nb`, `\"`);
+  - a JSON `null` comes back as the text `"null"`.
+
+  So an iOS page source came back with 3,556 `\"` sequences in it. Every value is now read with
+  bayan's tree parser, as CDP's are: strings are decoded, and anything that isn't a string is
+  0.
+- **`yantra_mobile_source` on a browser session** read the CDP handle as a WebDriver one. It
+  now sets `YANTRA_ERR_BROWSER` ("not a mobile session") and returns 0.
+
+### Filed upstream (cyrius `docs/development/issues/`)
+
+- `2026-12-06-lint-refuses-impl-of-a-sibling-module-trait.md` — why `transport.cyr` holds
+  every impl.
+- `2026-12-06-return-of-a-dyn-field-is-refused.md` — why `_yantra_t` copies the field into a
+  local.
+- `2026-12-06-sandhi-json-get-string-returns-the-raw-token.md` — the contract behind the
+  WebDriver decoding fix.
+
+The roadmap's "Repair after cyrius fixes" undoes the first two workarounds once cyrius fixes
+them.
+
+### Verification
+
+- **Unit tests:** all green — `yantra` 2, `m5` 14, `m8` 21, `cdp_http_short_send` 4,
+  `cdp_nodelay` 6, `open_retry_backoff` 3, `cdp_close_once` 5, `actionability` 60, and
+  `yantra_raw_include` 2 against the bundle.
+- **Other targets:** `actionability`, `cdp_nodelay` and `m5` also pass as PE builds under wine,
+  as aarch64 builds under qemu, and natively on arm64 macOS (ecb).
+- **Static checks and builds:**
+  - lint and fmt are clean over `src/` (including `src/protocol/`) and `programs/`;
+  - bench runs, and the `CYRIUS_DCE=1` smoke build links;
+  - `scripts/ci/no-undefined-fns.sh` reports 22 files clean;
+  - the `--win`, `--agnos` and `--aarch64` smoke builds link, with no warnings in yantra's own
+    files.
+- **Bundle:** `dist/yantra.cyr` is 1,898 lines and carries the trait, both impls and the enum.
+  `dist/yantra.deps` is 12 leaves.
+- **Live e2e:**
+  - Chromium (CDP) 48/48 and chromedriver 44/44, against a local headless Chromium 158;
+  - iOS 11/11 on ecb (iPhone 17 / iOS 26.5 simulator, headless, Xcode 27.2, Appium 3.5.0);
+  - **Safari 44/44 on ecb** (Safari 27.2): Safari's first green run. The first attempts timed
+    out because Safari was already open; architecture 006.
+- **Not verified live:** Firefox, WebKit and Android, which aren't run locally (no
+  geckodriver, WebKitWebDriver or emulator here). CI runs them.
+
 ## [1.1.0] - 2026-12-06
 
 Minor release. It moves the toolchain pin from cyrius **6.7.9** to **6.7.18** and re-vendors

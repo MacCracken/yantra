@@ -30,6 +30,7 @@ include "src/runtime.cyr"
 include "src/security.cyr"
 include "src/protocol/cdp.cyr"
 include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
 include "src/web.cyr"
 include "src/mobile.cyr"
 
@@ -57,6 +58,18 @@ fn main() {
     var src = yantra_mobile_source(s);
     assert(src != 0, "page source (XCUITest) is non-null");
     assert(strlen(src) > 100, "source is a substantial XCUITest hierarchy");
+    # 1.2.0: the XML is decoded (1.1.0 returned the raw JSON token, `\"` and all).
+    assert(strstr(src, "<XCUIElementTypeApplication") >= 0, "source is the XCUITest application tree");
+    assert(strstr(src, "\\\"") < 0, "source has no JSON-escaped quotes left in it");
+
+    # 1.2.0 element state: the cell the tap below will hit is displayed and
+    # enabled, and its attributes and a label's text read back.
+    var cell = "//XCUIElementTypeCell";
+    assert(yantra_is_visible(s, cell) == 1, "first Settings cell is displayed");
+    assert(yantra_is_enabled(s, cell) == 1, "first Settings cell is enabled");
+    assert_streq(yantra_attr(s, cell, "type"), "XCUIElementTypeCell", "attr reads XCUITest's type");
+    assert(yantra_text(s, "//XCUIElementTypeCell//XCUIElementTypeStaticText") != 0, "text of a cell label");
+    assert(yantra_is_visible(s, "~yantra.no.such.element") == 0, "is_visible of nothing is 0");
 
     # Tap the first Settings table cell (xpath strategy → wd_find + wd_click on
     # a real native element). Version-independent: Settings always has cells.

@@ -1,0 +1,71 @@
+# tests/e2e/safari-smoke.tcyr — 1.2.0 acceptance against live Safari via Apple's
+# safaridriver (W3C WebDriver). Same flow and shared cases as the chromedriver
+# smoke; only the opener differs. Proves the WebDriver backend drives Safari,
+# the one web target that had no live e2e through 1.1.0.
+#
+# macOS only. Once per machine (it asks for an admin password):
+#   sudo safaridriver --enable
+# Quit Safari first: safaridriver must launch Safari itself. An instance you
+# started is refused, and Safari logs "Rejecting session …: Safari was not
+# launched for automation" while the session create times out after 30 s
+# ("timed out while connecting to a Safari instance"). Seen on Safari 27.2.
+# Then run the driver on yantra's Safari default port (4445) and the test:
+#   safaridriver -p 4445 &
+#   cyrius test tests/e2e/safari-smoke.tcyr
+#
+# Safari has no headless mode: a window opens for the session (the CI runner
+# has a display). yantra_web_open("safari") routes to WebDriver on port 4445.
+
+include "lib/net.cyr"
+include "lib/mmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/dynlib.cyr"
+include "lib/fdlopen.cyr"
+include "lib/bayan.cyr"
+include "lib/hashmap.cyr"
+include "lib/tls.cyr"
+include "lib/ws.cyr"
+include "lib/sakshi.cyr"
+include "lib/sandhi.cyr"
+include "src/main.cyr"
+include "src/runtime.cyr"
+include "src/security.cyr"
+include "src/protocol/cdp.cyr"
+include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
+include "src/web.cyr"
+include "src/mobile.cyr"
+include "tests/e2e/web-cases.cyr"
+
+fn main() {
+    alloc_init();
+    test_group("safari-e2e");
+
+    var s = yantra_web_open("safari");
+    assert(s != 0, "open safari (safaridriver) session");
+    if (s == 0) { return assert_summary(); }
+
+    var ok = yantra_navigate(s, "data:text/html,<input id=n><input type=checkbox id=c>");
+    assert(ok == 1, "navigate to data URL");
+
+    var url = yantra_url(s);
+    assert(url != 0, "url is non-null");
+    assert(memeq(url, "data:text/html", 14) == 1, "url is the data page");
+
+    assert(yantra_type(s, "#n", "alice") == 1, "type into #n");
+    var v = yantra_eval_str(s, "document.querySelector(\"#n\").value");
+    assert_streq(v, "alice", "typed value round-trips");
+
+    assert(yantra_eval_bool(s, "document.querySelector(\"#c\").checked") == 0, "checkbox starts unchecked");
+    assert(yantra_click(s, "#c") == 1, "click #c");
+    assert(yantra_eval_bool(s, "document.querySelector(\"#c\").checked") == 1, "checkbox checked after click");
+
+    # 1.2.0: actionability, the element-state verbs, decoded strings.
+    e2e_web_cases(s, 0);
+
+    yantra_close(s);
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);

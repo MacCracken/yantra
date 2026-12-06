@@ -16,9 +16,11 @@
 # and `cyrius distlib` (tests/yantra_raw_include.tcyr includes dist/yantra.cyr).
 set -euo pipefail
 
-# The files present at 1.0.10 (16 under tests/, 3 programs). The floor fails a
-# find that matches nothing instead of passing it silently.
-FLOOR=19
+# The files present at 1.2.0 (19 under tests/, 3 programs; 1.0.10 had 16 + 3,
+# and 1.2.0 added tests/actionability.tcyr, tests/e2e/web-cases.cyr and
+# tests/e2e/safari-smoke.tcyr). The floor fails a find that matches nothing
+# instead of passing it silently.
+FLOOR=22
 
 mkdir -p build
 out=build/no-undefined-fns

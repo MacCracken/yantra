@@ -1,0 +1,115 @@
+# 0003 — Auto-wait means actionability, and the element-state verbs
+
+**Status**: Accepted
+**Date**: 2026-12-06
+
+## Context
+
+CLAUDE.md has said from the start that every action waits for its element to be *actionable*
+(Playwright's decision). Through 1.1.0 the wait was weaker: it waited for the selector to match
+an element, and nothing more. A click on a hidden, disabled, still-animating or covered element
+went ahead:
+- over CDP it dispatched a JS `click()` that a user could never have made;
+- over WebDriver the driver refused it ("element not interactable" / "click intercepted"), and
+  yantra reported a plain ACTION failure.
+
+This was also the one place the web benchmark wasn't comparing like with like: Playwright's click
+includes the actionability checks.
+
+The wait also had no time limit, only a pass limit: 1000 passes 5 ms apart. That is 5 s only when
+a pass costs nothing. With a round trip per pass, a wait could run much longer.
+
+Tests also had no verbs for reading element state. They dropped to `yantra_eval_str` with
+hand-written JS, which reads as JS rather than intent and doesn't work on mobile at all.
+
+ADR 0002 froze 46 verbs for 1.0.0 and allows additive minor releases from then on. 1.2.0 is the
+first to add verbs.
+
+## Decision
+
+**Auto-wait waits for the element to be actionable, as Playwright defines it, within a 5 s
+monotonic deadline.** Four element-state verbs are added: 46 → 50.
+
+What each verb waits for (all within the 5 s deadline):
+
+| verb | waits until the element is |
+|---|---|
+| `yantra_click`, `yantra_tap` | visible, stable, enabled, and receives events |
+| `yantra_type` | visible, enabled, and editable |
+| `yantra_text`, `yantra_attr` | attached (matched) |
+| `yantra_is_visible`, `yantra_is_enabled` | — (one immediate check, no wait) |
+| `yantra_click_now`, `yantra_tap_now` | — (no check: the opt-out) |
+
+- **Visible:** a non-empty bounding box and computed `visibility: visible`. `opacity: 0` counts
+  as visible, as in Playwright.
+- **Enabled:** not `:disabled`. That covers a disabled control and one inside a disabled
+  fieldset.
+- **Editable:** also not `readOnly`.
+- **Stable:** the same box on two consecutive animation frames. Each frame is raced against a
+  50 ms timer, so a hidden document still answers.
+- **Receives events:** `elementFromPoint` at the element's centre is the element, a descendant
+  of it, or a label for it. The element is scrolled into view first if its centre is off-screen.
+
+**Web runs one page-JS check for both transports.** CDP evaluates it on
+`document.querySelector(sel)`. WebDriver runs it through W3C `execute/sync` with the element as
+`arguments[0]`, under the web element key `element-6066-11e4-a52e-4f735466cecf`. Only a click
+returns a Promise (it waits on the frames), and both transports await it.
+
+**Mobile (Appium) has no page JS.** Tap and type read W3C `/displayed` and `/enabled`: two round
+trips per check, with no stability or hit test. `yantra_is_visible` / `yantra_is_enabled` map to
+the same two endpoints.
+
+**A wait that runs out says why:**
+- `YANTRA_ERR_NO_ELEMENT` when nothing matched at the end;
+- otherwise the new `YANTRA_ERR_NOT_ACTIONABLE` (9), with the last reason in
+  `yantra_last_error_str()`: hidden, disabled, readonly, still moving, or covered by another
+  element.
+
+**The verbs' contracts:**
+- `yantra_text` returns the rendered text: `innerText` in every browser (CDP evaluates it, and
+  WebDriver runs it through execute), and the element's text on Appium. WebDriver's own Get
+  Element Text was the first choice, but the drivers disagree: safaridriver drops a `<br>`'s
+  newline and chromedriver keeps it
+  ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)).
+- `yantra_attr` returns 0 with `YANTRA_OK` when the attribute is absent.
+- `yantra_is_visible` of nothing is a plain 0: the element isn't visible.
+- `yantra_is_enabled` of nothing is 0 with `YANTRA_ERR_NO_ELEMENT`: there is no element to answer
+  for.
+
+## Consequences
+
+- **Positive**
+  - A test acts the way a user can: it no longer clicks through overlays or into disabled
+    inputs over CDP. Over WebDriver, the driver's "not interactable" refusals become waits
+    instead of failures.
+  - The web click benchmark now compares like with like.
+  - A wait ends within about 5 s, whatever a round trip costs.
+  - Tests read element state as intent, on web and mobile.
+- **Negative**
+  - **A behaviour change for existing verbs.** A test that relied on clicking a hidden or
+    covered element over CDP now fails with `NOT_ACTIONABLE` after 5 s. The migration is the
+    `_now` verb, which still dispatches.
+  - A click now costs about two animation frames over CDP. A mobile tap costs two more Appium
+    round trips.
+  - The page check is JS that yantra owns: it has to keep working across five browser engines.
+- **Neutral**
+  - No public timeout knob. The 5 s budget is private (`_yantra_wait_timeout_ms`), and a public
+    setter waits for a consumer to ask for one.
+  - CDP's click is still a JS `click()`, not real input events (`Input.dispatchMouseEvent`).
+    The hit test makes it behave like one; switching is a separate decision.
+
+## Alternatives considered
+
+- **Keep the existence wait and add an opt-in actionable wait.** Rejected: the cheaper wait is
+  the wrong default. CLAUDE.md has always promised actionability, and a test written against
+  the weaker wait is a flaky test waiting to happen.
+- **Use the drivers' own checks for web too** (`/displayed`, `/enabled`, and relying on the
+  driver's click-intercepted error). Rejected:
+  - CDP has no such endpoints, so the transports would behave differently;
+  - `/displayed` is the Selenium atom, which the spec leaves outside the standard;
+  - a refused click is a failure, not a wait.
+- **Stability by comparing two polls' boxes.** Rejected: polls 5 ms apart can land inside one
+  16 ms frame and read the same box while an animation is running. Animation frames are what
+  Playwright compares, for this reason.
+- **A larger verb set** (`yantra_wait_visible` / `_hidden`, `yantra_value`, …). Deferred until a
+  consumer asks; every public verb is frozen once shipped.

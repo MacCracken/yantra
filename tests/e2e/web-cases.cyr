@@ -1,0 +1,138 @@
+# tests/e2e/web-cases.cyr — the 1.2.0 browser cases, shared by every web e2e
+# (chromium-smoke over CDP; webdriver / firefox / webkit / safari-smoke over W3C
+# WebDriver). Included after the yantra modules; not a test on its own.
+#
+# Each case builds its page through yantra_eval_bool (no data: URL encoding),
+# makes the element unready, schedules the change 200 ms out, and checks that
+# the verb waited for it:
+#   - a button shown after 200 ms is clicked (visible);
+#   - an input enabled after 200 ms is typed into (enabled);
+#   - a button animating for 400 ms is clicked after it stops (stable);
+#   - a button under an overlay removed after 200 ms is clicked (receives events);
+#   - a never-visible button fails with NOT_ACTIONABLE ("hidden") after ~5 s;
+#   - over CDP, click_now on that button still dispatches (the opt-out);
+#   - text / attr / is_visible / is_enabled read state, and eval_str returns
+#     decoded strings over both transports (1.1.0 returned WebDriver's raw token).
+#
+# The include list is the smokes' own. Includes are include-once by spelling, so
+# inside a smoke these are skipped, and scripts/ci/no-undefined-fns.sh (which
+# builds every tests/ file alone) builds this one clean too.
+
+include "lib/net.cyr"
+include "lib/mmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/dynlib.cyr"
+include "lib/fdlopen.cyr"
+include "lib/bayan.cyr"
+include "lib/hashmap.cyr"
+include "lib/tls.cyr"
+include "lib/ws.cyr"
+include "lib/sakshi.cyr"
+include "lib/sandhi.cyr"
+include "src/main.cyr"
+include "src/runtime.cyr"
+include "src/security.cyr"
+include "src/protocol/cdp.cyr"
+include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
+include "src/web.cyr"
+include "src/mobile.cyr"
+
+# The page: flow content at the top, the positioned cases lower down. A click on
+# a case button records its id in window.clicked, and each case records what was
+# true when its event landed (shown, enabled, still animating, still covered):
+# over CDP a JS click lands on a display:none button and a value lands in a
+# disabled input, so "it got the click" alone would pass with no waiting.
+fn _e2e_build_page(s): i64 {
+    var b = alloc(2048);
+    var o = _cdp_b_cstr(b, 0, "(function(){document.body.innerHTML=");
+    o = _cdp_b_cstr(b, o, "'<button id=late style=\"display:none\">late</button><input id=off disabled>'+");
+    o = _cdp_b_cstr(b, o, "'<button id=never style=\"visibility:hidden\">never</button><input id=dis disabled>'+");
+    o = _cdp_b_cstr(b, o, "'<a id=lnk href=\"/x\" title=\"hello\">Link text</a><p id=two>x<br>y</p>'+");
+    o = _cdp_b_cstr(b, o, "'<button id=mover style=\"position:absolute;left:0;top:300px\">mover</button>'+");
+    o = _cdp_b_cstr(b, o, "'<button id=under style=\"position:absolute;left:0;top:400px\">under</button>'+");
+    o = _cdp_b_cstr(b, o, "'<div id=cover style=\"position:absolute;left:0;top:390px;width:400px;height:60px\"></div>';");
+    o = _cdp_b_cstr(b, o, "window.clicked='';['late','mover','under','never'].forEach(function(id){");
+    o = _cdp_b_cstr(b, o, "document.getElementById(id).onclick=function(){window.clicked+=id+',';");
+    o = _cdp_b_cstr(b, o, "if(id=='late')window.lateShown=this.style.display!='none';");
+    o = _cdp_b_cstr(b, o, "if(id=='mover')window.moverAnims=this.getAnimations().length;");
+    o = _cdp_b_cstr(b, o, "if(id=='under')window.coverGone=!document.getElementById('cover');};});");
+    o = _cdp_b_cstr(b, o, "document.getElementById('off').oninput=function(){window.offWasDisabled=this.disabled;};");
+    o = _cdp_b_cstr(b, o, "return true;})()");
+    store8(b + o, 0);
+    return yantra_eval_bool(s, b);
+}
+
+# Was `id` clicked? (window.clicked holds "id," for each click)
+fn _e2e_clicked(s, id): i64 {
+    var b = alloc(strlen(id) + 64);
+    var o = _cdp_b_cstr(b, 0, "window.clicked.indexOf('");
+    o = _cdp_b_cstr(b, o, id);
+    o = _cdp_b_cstr(b, o, ",')>=0");
+    store8(b + o, 0);
+    return yantra_eval_bool(s, b);
+}
+
+fn e2e_web_cases(s, is_cdp): i64 {
+    assert(yantra_navigate(s, "data:text/html,<body></body>") == 1, "cases: navigate to a blank page");
+    assert(_e2e_build_page(s) == 1, "cases: build the page");
+
+    # visible: shown after 200 ms
+    assert(yantra_is_visible(s, "#late") == 0, "late button starts hidden");
+    yantra_eval_bool(s, "(setTimeout(function(){document.getElementById('late').style.display=''},200),true)");
+    assert(yantra_click(s, "#late") == 1, "click waits for a button to be shown");
+    assert(_e2e_clicked(s, "late") == 1, "the shown button got the click");
+    assert(yantra_eval_bool(s, "window.lateShown===true") == 1, "the button was shown when the click landed");
+
+    # enabled: enabled after 200 ms
+    assert(yantra_is_enabled(s, "#off") == 0, "off input starts disabled");
+    yantra_eval_bool(s, "(setTimeout(function(){document.getElementById('off').disabled=false},200),true)");
+    assert(yantra_type(s, "#off", "hi") == 1, "type waits for an input to be enabled");
+    assert_streq(yantra_eval_str(s, "document.getElementById('off').value"), "hi", "the enabled input got the text");
+    assert(yantra_eval_bool(s, "window.offWasDisabled===false") == 1, "the input was enabled when the text arrived");
+
+    # stable: animating for 400 ms
+    var anim = "(document.getElementById('mover').animate({transform:['none','translateX(300px)']},400),true)";
+    yantra_eval_bool(s, anim);
+    assert(yantra_click(s, "#mover") == 1, "click waits for a moving button to stop");
+    assert(yantra_eval_bool(s, "window.moverAnims===0") == 1, "the mover was clicked after its animation");
+
+    # receives events: an overlay removed after 200 ms
+    yantra_eval_bool(s, "(setTimeout(function(){document.getElementById('cover').remove()},200),true)");
+    assert(yantra_click(s, "#under") == 1, "click waits for an overlay to go");
+    assert(yantra_eval_bool(s, "window.coverGone===true") == 1, "the covered button was clicked after the overlay went");
+
+    # never visible: NOT_ACTIONABLE with the reason, at the 5 s deadline
+    var t0 = clock_now_ms();
+    assert(yantra_click(s, "#never") == 0, "click on a never-visible button fails");
+    var took = clock_now_ms() - t0;
+    assert_eq(yantra_last_error(), YANTRA_ERR_NOT_ACTIONABLE, "never-visible: NOT_ACTIONABLE");
+    assert_streq(yantra_last_error_str(), "element not actionable: hidden", "never-visible: the reason is hidden");
+    assert(took >= 4500, "never-visible: it waited about 5 s");
+    assert(took < 15000, "never-visible: it stopped at the deadline");
+    assert(_e2e_clicked(s, "never") == 0, "never-visible: no click landed");
+    if (is_cdp == 1) {
+        assert(yantra_click_now(s, "#never") == 1, "click_now skips the checks (CDP dispatches a JS click)");
+        assert(_e2e_clicked(s, "never") == 1, "click_now's click landed");
+    }
+
+    # element state
+    assert_streq(yantra_text(s, "#lnk"), "Link text", "text of a link");
+    assert_streq(yantra_text(s, "#two"), "x\ny", "text keeps a <br> as a newline");
+    assert_streq(yantra_attr(s, "#lnk", "title"), "hello", "attr reads title");
+    assert(yantra_attr(s, "#lnk", "data-nope") == 0, "attr of an absent attribute is 0");
+    assert_eq(yantra_last_error(), YANTRA_OK, "an absent attribute is not an error");
+    assert(yantra_is_visible(s, "#lnk") == 1, "is_visible of a link");
+    assert(yantra_is_visible(s, "#never") == 0, "is_visible of a visibility:hidden button");
+    assert(yantra_is_visible(s, "#nothing") == 0, "is_visible of nothing is 0");
+    assert_eq(yantra_last_error(), YANTRA_OK, "is_visible of nothing is not an error");
+    assert(yantra_is_enabled(s, "#dis") == 0, "is_enabled of a disabled input");
+    assert(yantra_is_enabled(s, "#lnk") == 1, "is_enabled of a link");
+    assert(yantra_is_enabled(s, "#nothing") == 0, "is_enabled of nothing is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NO_ELEMENT, "is_enabled of nothing: NO_ELEMENT");
+
+    # decoded strings over both transports
+    assert_streq(yantra_eval_str(s, "'a\"b\\nc'"), "a\"b\nc", "eval_str decodes quotes and newlines");
+    assert(yantra_eval_str(s, "null") == 0, "eval_str of null is 0");
+    return 0;
+}

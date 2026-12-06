@@ -182,15 +182,14 @@ fn yantra_mobile_open(platform, app_id): i64 {
     # appium:wdaLaunchTimeout (default 6 min) so Appium finishes the WDA build
     # before yantra gives up on the POST /session.
     _wd_set_endpoint(_yantra_mobile_host, _yantra_mobile_tls, _yantra_mobile_pin_policy);
-    var attempt = 1;
     var n = _yantra_open_attempts_get();
     var wd = 0;
-    var go = 1;
-    while (go == 1) {
+    var attempt = 1;
+    loop {
         wd = wd_connect_timeout(_yantra_appium_port, caps, 420000);
-        if (wd != 0) { go = 0; }
-        elif (attempt >= n) { go = 0; }
-        else { _yantra_backoff(attempt); attempt = attempt + 1; }
+        if (wd != 0 || attempt >= n) { break; }
+        _yantra_backoff(attempt);
+        attempt = attempt + 1;
     }
     if (wd == 0) {
         # Detailed reason so a 0-return is diagnosable (transport/timeout vs HTTP
@@ -211,7 +210,9 @@ fn yantra_mobile_open(platform, app_id): i64 {
         _yantra_span_exit();
         return 0;
     }
-    var s = _web_session_new_kind(YANTRA_KIND_MOBILE, YANTRA_TP_WD, wd);
+    wd_set_mobile(wd, 1);
+    var w: YantraWd = wd;
+    var s = _yantra_session_new(YANTRA_KIND_MOBILE, YANTRA_TP_WD, w, w);
     _yantra_register(s);
     _yantra_span_exit();
     return s;
@@ -219,41 +220,35 @@ fn yantra_mobile_open(platform, app_id): i64 {
 
 # Tap the element matching selector. Mobile selectors:
 #   "@id/<resource-id>"  ·  "~<accessibility-id>"  ·  "text:<text>"  ·  "/<xpath>"
-# With auto-wait, waits for the element to exist first. Returns 1/0.
+# With auto-wait, waits for the element to be actionable first. Returns 1/0.
 fn yantra_tap(session, selector): i64 {
-    if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    if (_yantra_args_ok(session, selector) == 0) { return 0; }
     _yantra_clear_err();
     _yantra_span_enter("yantra.tap");
-    var be = yantra_session_backend(session);
-    var elem = 0;
-    if (_web_autowait(session) != 0) { elem = _web_wd_wait_find(be, selector, 1); }
-    else                             { elem = wd_find(be, _web_sel_using(selector, 1), _web_sel_value(selector, 1)); }
-    var r = 0;
-    if (elem == 0) { _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); }
-    else {
-        r = wd_click(be, elem);
-        if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "tap failed"); }
-    }
+    var r = _yantra_click_when(session, selector, _YANTRA_MODE_CLICK, "tap failed");
     _yantra_span_exit();
     return r;
 }
 
 # No-wait opt-out: tap immediately, no actionability wait.
 fn yantra_tap_now(session, selector): i64 {
-    if (session == 0) { return 0; }
-    var be = yantra_session_backend(session);
-    var elem = wd_find(be, _web_sel_using(selector, 1), _web_sel_value(selector, 1));
-    if (elem == 0) { return 0; }
-    return wd_click(be, elem);
+    if (_yantra_args_ok(session, selector) == 0) { return 0; }
+    _yantra_clear_err();
+    return _yantra_click_now(session, selector, "tap failed");
 }
 
 # The current UI hierarchy as an XML cstr (Appium page source), or 0.
 fn yantra_mobile_source(session): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    # A browser session's backend may be a CDP handle, which has no Appium source.
+    if (yantra_session_kind(session) != YANTRA_KIND_MOBILE) {
+        _yantra_set_err(YANTRA_ERR_BROWSER, "not a mobile session");
+        return 0;
+    }
     var be = yantra_session_backend(session);
-    var resp = sandhi_ap_source(wd_base(be), wd_session_id(be));
-    if (sandhi_rpc_ok(resp) == 0) { return 0; }
-    return sandhi_json_get_string(sandhi_rpc_body(resp), "value");
+    # Decoded through _wd_value_str: through 1.1.0 this was the raw JSON token,
+    # so the XML came back with its quotes and newlines still escaped.
+    return _wd_value_str(sandhi_ap_source(wd_base(be), wd_session_id(be)));
 }
 
 # ── auto-teardown (M5) ────────────
@@ -262,11 +257,9 @@ fn yantra_mobile_source(session): i64 {
 # call this explicitly (or use yantra_exit). `yantra_close` zeroes each slot.
 fn yantra_teardown_all(): i64 {
     if (_yantra_sessions == 0) { return 0; }
-    var i = 0;
-    while (i < _YANTRA_MAX_SESSIONS) {
+    for (var i = 0; i < _YANTRA_MAX_SESSIONS; i = i + 1) {
         var s = load64(_yantra_sessions + i * 8);
         if (s != 0) { yantra_close(s); }
-        i = i + 1;
     }
     return 0;
 }

@@ -25,6 +25,7 @@ modules = [
     "src/security.cyr",
     "src/protocol/cdp.cyr",
     "src/protocol/webdriver.cyr",
+    "src/protocol/transport.cyr",
     "src/web.cyr",
     "src/mobile.cyr",
 ]

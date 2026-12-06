@@ -99,6 +99,15 @@ incumbent columns come from `scripts/parity-playwright.mjs` (web) and
 The flow win is real and it's the honest headline: speaking CDP directly, with no
 framework client in the middle, is ~3× faster on the round trip that matters.
 
+> **Correction (yantra 1.2.0, 2026-12-06).** The ~3× flow above wasn't like for
+> like. yantra's click then waited only for the element to exist, and Playwright's
+> click spends ~33 ms on actionability checks. 1.2.0 runs the same checks
+> ([ADR 0003](../adr/0003-auto-wait-means-actionability.md)). Re-measured on one
+> box with Chromium 158 and Playwright 1.65.2: navigate ~24 vs ~24 ms, eval ~0.28
+> vs ~0.77 ms (~2.7×), click ~33 vs ~33 ms (parity), type ~0.64 vs ~3.1 ms (~5×),
+> **flow ~50 vs ~67 ms (~1.35×)**. The client-side lead stands; the flow headline
+> is ~1.35×, not ~3×. Details in `docs/development/state.md` § Benchmarks.
+
 **Mobile — yantra vs Appium-Python, same app + same Appium server:**
 
 | Operation | yantra | Appium-Python | |

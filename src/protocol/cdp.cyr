@@ -82,6 +82,23 @@ fn _cdp_b_esc(buf, off, s): i64 {
     return off;
 }
 
+# JS-escape s into buf at off for a double-quoted JS string literal; return off.
+# `"` `\` LF CR are escaped (2 bytes each), so callers size at *2. The whole
+# expression is JSON-escaped again by _cdp_b_esc on the wire: two layers, each
+# correct for its level. Also used by webdriver.cyr's UiSelector builder.
+fn _cdp_b_jsesc(buf, off, s): i64 {
+    var L = strlen(s);
+    for (var i = 0; i < L; i = i + 1) {
+        var c = load8(s + i);
+        if      (c == 34) { store8(buf + off, 92); store8(buf + off + 1, 34);  off = off + 2; }
+        elif    (c == 92) { store8(buf + off, 92); store8(buf + off + 1, 92);  off = off + 2; }
+        elif    (c == 10) { store8(buf + off, 92); store8(buf + off + 1, 110); off = off + 2; }
+        elif    (c == 13) { store8(buf + off, 92); store8(buf + off + 1, 114); off = off + 2; }
+        else              { store8(buf + off, c); off = off + 1; }
+    }
+    return off;
+}
+
 # ── CDP handle ────────────
 # Layout (40 bytes):
 #   +0   ws handle
@@ -89,6 +106,7 @@ fn _cdp_b_esc(buf, off, s): i64 {
 #   +16  next message id
 #   +24  reserved
 #   +32  reserved
+struct YantraCdp { ws; fd; next_id; r0; r1; }
 
 fn cdp_ws(cdp): i64 { return load64(cdp); }
 fn cdp_fd(cdp): i64 { return load64(cdp + 8); }
@@ -147,24 +165,15 @@ fn _cdp_cmd_eval(id, js): i64 {
 # no "id" and are skipped. Bounded so a missing reply can't hang forever.
 fn _cdp_await(cdp, want): i64 {
     var ws = cdp_ws(cdp);
-    var tries = 0;
-    var got = 0;
-    var res = 0;
-    while (tries < 1000) {
+    for (var tries = 0; tries < 1000; tries = tries + 1) {
         var data = ws_recv(ws);
-        if (data == 0) { tries = 1000; continue; }
+        if (data == 0) { return 0; }
         var v = json_v_parse_buf(data, strlen(data));
         if (v != 0) {
             var idv = bayan_json_v_obj_get_by_cstr(v, "id");
-            if (idv != 0) {
-                if (json_v_is_int(idv) == 1) {
-                    if (json_v_int(idv) == want) { res = v; got = 1; tries = 1000; continue; }
-                }
-            }
+            if (idv != 0 && json_v_is_int(idv) == 1 && json_v_int(idv) == want) { return v; }
         }
-        tries = tries + 1;
     }
-    if (got == 1) { return res; }
     return 0;
 }
 
@@ -188,10 +197,12 @@ fn cdp_eval(cdp, js): i64 {
     return bayan_json_v_obj_get_by_cstr(r, "value");
 }
 
-# Convenience: evaluate JS expected to yield a string; return it as cstr or 0.
+# Convenience: evaluate JS expected to yield a string; return it as cstr, or 0
+# when it yields anything else (null, undefined, a number, an object).
 fn cdp_eval_str(cdp, js): i64 {
     var v = cdp_eval(cdp, js);
     if (v == 0) { return 0; }
+    if (!json_v_is_str(v)) { return 0; }
     return _cdp_s2c(json_v_str(v));
 }
 
@@ -200,6 +211,15 @@ fn cdp_eval_bool(cdp, js): i64 {
     var v = cdp_eval(cdp, js);
     if (v == 0) { return 0; }
     return json_v_bool(v);
+}
+
+# Convenience: evaluate JS expected to yield an integer; return it, or 0 when
+# it yields anything else.
+fn cdp_eval_int(cdp, js): i64 {
+    var v = cdp_eval(cdp, js);
+    if (v == 0) { return 0; }
+    if (!json_v_is_int(v)) { return 0; }
+    return json_v_int(v);
 }
 
 # ── connection lifecycle ────────────
@@ -250,35 +270,24 @@ fn _cdp_http_get(port, path): i64 {
     var buf = alloc(cap);
     if (buf == 0) { sock_close(fd); return 0; }
     var total = 0;
-    var go = 1;
-    while (go == 1) {
+    loop {
         var rd_tag, rd = sock_recv(fd, buf + total, cap - total);
-        if (is_err_result(rd_tag) == 1) { go = 0; }
-        else {
-            var n = rd;
-            if (n <= 0) { go = 0; }
-            else { total = total + n; if (total >= cap) { go = 0; } }
-        }
+        if (is_err_result(rd_tag) == 1) { break; }
+        if (rd <= 0) { break; }
+        total = total + rd;
+        if (total >= cap) { break; }
     }
     sock_close(fd);
 
-    # Body begins after the CRLFCRLF header terminator.
-    var i = 0;
+    # Body begins after the first CRLFCRLF header terminator.
     var bodyoff = 0;
-    var found = 0;
-    while (i + 3 < total) {
-        if (found == 0) {
-            if (load8(buf + i) == 13) {
-                if (load8(buf + i + 1) == 10) {
-                    if (load8(buf + i + 2) == 13) {
-                        if (load8(buf + i + 3) == 10) { bodyoff = i + 4; found = 1; }
-                    }
-                }
-            }
+    for (var i = 0; i + 3 < total; i = i + 1) {
+        if (load8(buf + i) == 13 && load8(buf + i + 1) == 10 && load8(buf + i + 2) == 13 && load8(buf + i + 3) == 10) {
+            bodyoff = i + 4;
+            break;
         }
-        i = i + 1;
     }
-    if (found == 0) { return 0; }
+    if (bodyoff == 0) { return 0; }
     var res = alloc(16);
     if (res == 0) { return 0; }
     store64(res, buf + bodyoff);
@@ -300,22 +309,16 @@ fn _cdp_host_hdr(port): i64 {
 fn _cdp_find_page_ws(arr): i64 {
     if (arr == 0) { return 0; }
     var n = json_v_arr_len(arr);
-    var i = 0;
-    var found = 0;
     var firstws = 0;
-    while (i < n) {
+    for (var i = 0; i < n; i = i + 1) {
         var el = json_v_arr_get(arr, i);
         var wsv = bayan_json_v_obj_get_by_cstr(el, "webSocketDebuggerUrl");
         if (wsv != 0) {
             if (firstws == 0) { firstws = wsv; }
             var tv = bayan_json_v_obj_get_by_cstr(el, "type");
-            if (tv != 0) {
-                if (streq(_cdp_s2c(json_v_str(tv)), "page") == 1) { found = wsv; i = n; continue; }
-            }
+            if (tv != 0 && streq(_cdp_s2c(json_v_str(tv)), "page") == 1) { return _cdp_s2c(json_v_str(wsv)); }
         }
-        i = i + 1;
     }
-    if (found != 0) { return _cdp_s2c(json_v_str(found)); }
     if (firstws != 0) { return _cdp_s2c(json_v_str(firstws)); }
     return 0;
 }
@@ -324,35 +327,19 @@ fn _cdp_find_page_ws(arr): i64 {
 # '/' after the "://" host part. Returns a pointer into wsurl, or "/".
 fn _cdp_ws_path(wsurl): i64 {
     var L = strlen(wsurl);
-    var i = 0;
     var host = wsurl;
-    var seen = 0;
-    while (i < L) {
-        if (seen == 0) {
-            if (i + 2 < L) {
-                if (load8(wsurl + i) == 58) {           # ':'
-                    if (load8(wsurl + i + 1) == 47) {   # '/'
-                        if (load8(wsurl + i + 2) == 47) { # '/'
-                            host = wsurl + i + 3;
-                            seen = 1;
-                        }
-                    }
-                }
-            }
+    for (var i = 0; i + 2 < L; i = i + 1) {
+        # "://"
+        if (load8(wsurl + i) == 58 && load8(wsurl + i + 1) == 47 && load8(wsurl + i + 2) == 47) {
+            host = wsurl + i + 3;
+            break;
         }
-        i = i + 1;
     }
-    var j = 0;
     var hl = strlen(host);
-    var path = "/";
-    var done = 0;
-    while (j < hl) {
-        if (done == 0) {
-            if (load8(host + j) == 47) { path = host + j; done = 1; }
-        }
-        j = j + 1;
+    for (var j = 0; j < hl; j = j + 1) {
+        if (load8(host + j) == 47) { return host + j; }   # first '/'
     }
-    return path;
+    return "/";
 }
 
 # Connect to a Chromium DevTools endpoint on 127.0.0.1:<port>. Returns a
@@ -400,3 +387,93 @@ fn cdp_close(cdp): i64 {
     ws_close(cdp_ws(cdp));
     return 0;
 }
+
+# ── page JS (the CDP element verbs) ────────────
+# CDP has no element handles: each verb evaluates JS that looks the element up
+# by selector. The selector and any argument are embedded as JS string literals.
+
+# (function(){var e=document.querySelector("<sel>");<body_a>"<arg>"<body_b>})()
+# `arg` 0 leaves out the literal.
+fn _cdp_js_el(sel, body_a, arg, body_b): i64 {
+    var n = strlen(sel) * 2 + strlen(body_a) + strlen(body_b) + 96;
+    if (arg != 0) { n = n + strlen(arg) * 2; }
+    var buf = alloc(n);
+    var o = _cdp_b_cstr(buf, 0, "(function(){var e=document.querySelector(\"");
+    o = _cdp_b_jsesc(buf, o, sel);
+    o = _cdp_b_cstr(buf, o, "\");");
+    o = _cdp_b_cstr(buf, o, body_a);
+    if (arg != 0) {
+        store8(buf + o, 34);
+        o = _cdp_b_jsesc(buf, o + 1, arg);
+        store8(buf + o, 34);
+        o = o + 1;
+    }
+    o = _cdp_b_cstr(buf, o, body_b);
+    o = _cdp_b_cstr(buf, o, "})()");
+    store8(buf + o, 0);
+    return buf;
+}
+
+fn _cdp_js_click(sel): i64 { return _cdp_js_el(sel, "if(!e)return false;e.click();return true;", 0, ""); }
+# Set the value and fire input + change, as a user's typing would.
+fn _cdp_js_type(sel, text): i64 {
+    var head = "if(!e)return false;e.focus();e.value=";
+    var tail = ";for(var t of[\"input\",\"change\"])e.dispatchEvent(new Event(t,{bubbles:true}));return true;";
+    return _cdp_js_el(sel, head, text, tail);
+}
+fn _cdp_js_text(sel): i64 { return _cdp_js_el(sel, "return e?e.innerText:null;", 0, ""); }
+
+# ── actionability (page JS, shared with webdriver.cyr) ────────────
+# One function, `(function(e,m){…})`, answers whether element `e` is ready for
+# mode `m`. CDP calls it on document.querySelector(sel); WebDriver calls it with
+# the W3C element as arguments[0]. The numbers are src/main.cyr's:
+#   m: 0 attached, 1 click, 2 type, 3 visible, 4 enabled
+#   answer: 0 none, 1 ready, 2 hidden, 3 disabled, 4 readonly, 5 moving, 6 obscured
+# Playwright's checks: visible = a non-empty box and computed visibility
+# "visible" (opacity 0 still counts as visible); enabled = not :disabled (a
+# disabled control, or one inside a disabled fieldset); editable = not readOnly;
+# stable = the same box on two consecutive animation frames; receives events =
+# the element (or a descendant, or a label for it) is what elementFromPoint finds
+# at its centre, after scrolling it into view if the centre is off-screen. Only a
+# click waits on the frames, so only a click returns a Promise; each frame is
+# raced against a 50 ms timer so a hidden document still answers.
+var _yantra_js_check_src = 0;
+fn _yantra_js_check_fn(): i64 {
+    if (_yantra_js_check_src != 0) { return _yantra_js_check_src; }
+    var b = alloc(2048);
+    var o = _cdp_b_cstr(b, 0, "function(e,m){if(!e||!e.isConnected)return 0;if(m==0)return 1;");
+    o = _cdp_b_cstr(b, o, "var r=e.getBoundingClientRect(),s=getComputedStyle(e);");
+    o = _cdp_b_cstr(b, o, "var v=s.visibility==\"visible\"&&r.width>0&&r.height>0,d=e.matches(\":disabled\");");
+    o = _cdp_b_cstr(b, o, "if(m==3)return v?1:2;if(m==4)return d?3:1;if(!v)return 2;if(d)return 3;");
+    o = _cdp_b_cstr(b, o, "if(m==2)return e.readOnly?4:1;");
+    o = _cdp_b_cstr(b, o, "return new Promise(function(res){");
+    o = _cdp_b_cstr(b, o, "function f(cb){var k=0;function g(){if(!k){k=1;cb();}}");
+    o = _cdp_b_cstr(b, o, "requestAnimationFrame(g);setTimeout(g,50);}");
+    o = _cdp_b_cstr(b, o, "f(function(){var a=e.getBoundingClientRect();f(function(){var b=e.getBoundingClientRect();");
+    o = _cdp_b_cstr(b, o, "if(a.x!=b.x||a.y!=b.y||a.width!=b.width||a.height!=b.height)return res(5);");
+    o = _cdp_b_cstr(b, o, "var x=b.x+b.width/2,y=b.y+b.height/2;");
+    o = _cdp_b_cstr(b, o, "if(x<0||y<0||x>=innerWidth||y>=innerHeight){");
+    o = _cdp_b_cstr(b, o, "e.scrollIntoView({block:\"center\",inline:\"center\"});");
+    o = _cdp_b_cstr(b, o, "b=e.getBoundingClientRect();x=b.x+b.width/2;y=b.y+b.height/2;}");
+    o = _cdp_b_cstr(b, o, "var h=document.elementFromPoint(x,y);");
+    o = _cdp_b_cstr(b, o, "res(h&&(h==e||e.contains(h)||h.control==e)?1:6);});});});}");
+    store8(b + o, 0);
+    _yantra_js_check_src = b;
+    return b;
+}
+
+# (function(e,m){…})(document.querySelector("<sel>"),<mode>)
+fn _cdp_js_check(sel, mode): i64 {
+    var fnsrc = _yantra_js_check_fn();
+    var buf = alloc(strlen(fnsrc) + strlen(sel) * 2 + 96);
+    var o = _cdp_b_cstr(buf, 0, "(");
+    o = _cdp_b_cstr(buf, o, fnsrc);
+    o = _cdp_b_cstr(buf, o, ")(document.querySelector(\"");
+    o = _cdp_b_jsesc(buf, o, sel);
+    o = _cdp_b_cstr(buf, o, "\"),");
+    o = _cdp_b_int(buf, o, mode);
+    o = _cdp_b_cstr(buf, o, ")");
+    store8(buf + o, 0);
+    return buf;
+}
+fn _cdp_js_attr(sel, name): i64 { return _cdp_js_el(sel, "return e?e.getAttribute(", name, "):null;"); }
