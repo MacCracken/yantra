@@ -213,9 +213,16 @@ jobs:
         run: cyrius lib sync --full
 
       - name: Install WebKitGTK driver
+        # Ubuntu 26.04 renamed webkit2gtk-driver to webkitgtk-webdriver: the same
+        # WebKitGTK build, the same /usr/bin/WebKitWebDriver. Install whichever
+        # name the runner image carries, so a 24.04 or 26.04 ubuntu-latest works.
         run: |
           sudo apt-get update
-          sudo apt-get install -y webkit2gtk-driver xvfb
+          PKG=webkitgtk-webdriver
+          apt-cache madison "$PKG" 2>/dev/null | grep -q "^ *$PKG |" || PKG=webkit2gtk-driver
+          echo "installing $PKG"
+          sudo apt-get install -y "$PKG" xvfb
+          command -v WebKitWebDriver
 
       - name: Launch WebKitWebDriver (headless via Xvfb)
         # WebKitGTK has no headless cap like Chrome/Firefox, so it runs under a

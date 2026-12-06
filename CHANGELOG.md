@@ -26,6 +26,17 @@ the stdlib and the folds at that pin. The library sources do not change, apart f
 - **Roadmap:** the 6.7.x language-adoption heading names the 6.7.18 pin.
 - `yantra_version()` returns `"1.1.0"`.
 
+### Fixed
+
+- **The WebKit E2E job failed at its install step on Ubuntu 26.04.** `ubuntu-latest` moved to
+  26.04 ("resolute"), which renamed `webkit2gtk-driver` to `webkitgtk-webdriver`. The new
+  package is the same WebKitGTK 2.52.6 build and installs the same `/usr/bin/WebKitWebDriver`.
+  `apt-get install webkit2gtk-driver` failed with "has no installation candidate" (exit 100).
+  - The step now installs `webkitgtk-webdriver` when the image carries it, and
+    `webkit2gtk-driver` otherwise. The same workflow therefore runs on a 24.04 or a 26.04
+    image.
+  - The step also fails early if `WebKitWebDriver` is not on `PATH`.
+
 Tests (`yantra` 2, `m5` 14, `m8` 21, `cdp_http_short_send` 4, `cdp_nodelay` 6,
 `open_retry_backoff` 3, `cdp_close_once` 5, `yantra_raw_include` 2) are green.
 `scripts/ci/no-undefined-fns.sh` reports 19 files clean. Lint and fmt are clean over `src/` and
