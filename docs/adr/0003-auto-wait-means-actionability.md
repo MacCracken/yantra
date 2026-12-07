@@ -113,3 +113,33 @@ the same two endpoints.
   Playwright compares, for this reason.
 - **A larger verb set** (`yantra_wait_visible` / `_hidden`, `yantra_value`, …). Deferred until a
   consumer asks; every public verb is frozen once shipped.
+
+## Amendment — 1.2.1
+
+The P(-1) audit ([docs/audit/2026-12-06-audit.md](../audit/2026-12-06-audit.md)) changed four
+rules of the wait. The decision above stands.
+
+- **An op that fails on a changed page waits again.** The checks and the act are separate round
+  trips, so the page can change between them: the element can be replaced, detached or covered.
+  When the act fails, the element is checked once more. If it no longer passes, the wait goes
+  on to the same deadline. If it still passes, the failure is `YANTRA_ERR_ACTION` at once.
+  Through 1.2.0 every such failure was an ACTION error, and for `yantra_attr` it was a wrong
+  "absent".
+- **Some answers end the wait at once.** A transport answers `_YANTRA_CK_DEAD` when the browser,
+  driver or session is gone, and `_YANTRA_CK_BADSEL` when the selector does not parse or names
+  no element. Waiting cannot change either. The wait stops with `YANTRA_ERR_CONNECT` or
+  `YANTRA_ERR_ACTION` ("invalid selector"). Through 1.2.0 both waited out the deadline and
+  reported `NO_ELEMENT`.
+- **The reason survives a late miss.** When some pass matched and failed a check, a final pass
+  that matched nothing still reports `NOT_ACTIONABLE` with the last reason, not `NO_ELEMENT`.
+- **Passes are 5 ms apart from start to start.** A pass that took longer (a click check waits two
+  frames) is followed at once.
+
+Two candidates were weighed and not taken:
+
+- **Skipping the stability frames when nothing is animating.** `getAnimations()` cannot see
+  JS-timer movement. A single sample cannot tell a still element from one whose timer has not
+  fired yet, and one frame halves the window in which a 16 ms timer is seen. Two frames stays:
+  it is Playwright's cost, and the click benchmark is at parity.
+- **Trusted input for CDP clicks** (`Input.dispatchMouseEvent`). This is still a separate
+  decision. It changes what a click is, so it belongs in a minor.

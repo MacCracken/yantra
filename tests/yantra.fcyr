@@ -1,14 +1,179 @@
-# yantra fuzz harness
+# tests/yantra.fcyr — fuzz harness for the CDP JSON escaper, `_cdp_b_esc`
+# (src/protocol/cdp.cyr), which every string in a CDP message goes through.
+# docs/audit/2026-06-15-audit.md F-1: it once left control bytes unescaped
+# (invalid JSON, and an ESC that reaches a terminal) and could overrun a buffer
+# sized for its old escapes.
+#
+# `cyrius fuzz` runs it: four seeds (every non-NUL byte in order, 255 ESC bytes,
+# quotes and backslashes, the empty string), then ITERS NUL-free strings
+# from a seeded xorshift64, so every run is the same run. Each input of len
+# bytes is escaped into a buffer of len*6+1 bytes, and:
+#   (a) the escaper writes at most len*6 bytes: the guard bytes from len*6 on
+#       are untouched;
+#   (b) no output byte is a raw control byte (< 0x20);
+#   (c) the output holds no raw `"`, and undoing its escapes gives the input.
+# A failure prints the iteration and the property, and exits non-zero.
 
-fn fuzz_main(data, len) {
-    if (len == 0) { return 0; }
+include "lib/net.cyr"
+include "lib/mmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/dynlib.cyr"
+include "lib/fdlopen.cyr"
+include "lib/bayan.cyr"
+include "lib/hashmap.cyr"
+include "lib/tls.cyr"
+include "lib/ws.cyr"
+include "lib/sakshi.cyr"
+include "lib/sandhi.cyr"
+include "src/main.cyr"
+include "src/runtime.cyr"
+include "src/security.cyr"
+include "src/protocol/cdp.cyr"
+include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
+include "src/web.cyr"
+include "src/mobile.cyr"
+
+const ITERS = 20000;
+const FZ_MAX = 255;     # the longest input
+const FZ_GUARD = 9;     # guard bytes from len*6 on: the NUL slot and 8 more
+var g_in = 0;           # FZ_MAX + 1: the input
+var g_out = 0;          # FZ_MAX * 6 + FZ_GUARD: the escaped output
+var g_back = 0;         # FZ_MAX + 1: the output with its escapes undone
+var g_x = 0;
+
+fn xs64(): i64 {
+    g_x = g_x ^ (g_x << 13);
+    g_x = g_x ^ (g_x >> 7);
+    g_x = g_x ^ (g_x << 17);
+    return g_x;
+}
+# Uniform in 0..n-1.
+fn fz_rand(n): i64 { return ((xs64() >> 1) % n); }
+
+fn fz_say(s): i64 { print(s, strlen(s)); return 0; }
+fn fz_num(n): i64 { var b[24]; var l = fmt_int_buf(n, &b); print(&b, l); return 0; }
+
+# A hex digit's value, or -1.
+fn fz_hex(c): i64 {
+    if ((c >= 48) && (c <= 57)) { return c - 48; }
+    if ((c >= 97) && (c <= 102)) { return c - 87; }
+    return 0 - 1;
+}
+
+# Undo _cdp_b_esc's escapes (\" \\ \n \r \t \u00XX) from src[0..n) into dst.
+# Returns the decoded length, or -1 on a raw `"`, a dangling `\`, or an escape
+# the escaper never writes.
+fn fz_unesc(src, n, dst): i64 {
+    var i = 0;
+    var o = 0;
+    while (i < n) {
+        var c = load8(src + i) & 255;
+        if (c == 34) { return 0 - 1; }
+        if (c != 92) { store8(dst + o, c); o = o + 1; i = i + 1; continue; }
+        if (i + 1 >= n) { return 0 - 1; }
+        var e = load8(src + i + 1) & 255;
+        var d = 0 - 1;
+        var w = 2;
+        if      (e == 34)  { d = 34; }
+        elif    (e == 92)  { d = 92; }
+        elif    (e == 110) { d = 10; }
+        elif    (e == 114) { d = 13; }
+        elif    (e == 116) { d = 9; }
+        elif    (e == 117) {
+            if (i + 6 > n) { return 0 - 1; }
+            if ((load8(src + i + 2) & 255) != 48) { return 0 - 1; }
+            if ((load8(src + i + 3) & 255) != 48) { return 0 - 1; }
+            var hi = fz_hex(load8(src + i + 4) & 255);
+            var lo = fz_hex(load8(src + i + 5) & 255);
+            if ((hi < 0) || (lo < 0)) { return 0 - 1; }
+            d = hi * 16 + lo;
+            w = 6;
+        }
+        if (d < 0) { return 0 - 1; }
+        store8(dst + o, d);
+        o = o + 1;
+        i = i + w;
+    }
+    return o;
+}
+
+# Escape data (len bytes, NUL-terminated, no NUL inside) and check (a)-(c).
+# 0 when every property holds, else 1, 2 or 3 for the first of (a), (b), (c)
+# that failed.
+fn fuzz_main(data, len): i64 {
+    var cap = len * 6;
+    for (var g = 0; g < FZ_GUARD; g = g + 1) { store8(g_out + cap + g, 165); }
+    var n = _cdp_b_esc(g_out, 0, data);
+    if ((n < 0) || (n > cap)) { return 1; }
+    for (var j = 0; j < FZ_GUARD; j = j + 1) {
+        if ((load8(g_out + cap + j) & 255) != 165) { return 1; }
+    }
+    for (var i = 0; i < n; i = i + 1) {
+        if ((load8(g_out + i) & 255) < 32) { return 2; }
+    }
+    if (fz_unesc(g_out, n, g_back) != len) { return 3; }
+    if (memeq(g_back, data, len) != 1) { return 3; }
     return 0;
 }
 
-fn main() {
+# Seed k (0..3) into g_in; returns its length. 0: bytes 1..255 in order;
+# 1: 255 ESC bytes, the worst case (each one a 6-byte \u001b, so exactly
+# len*6); 2: `"` and `\` alternating; 3: the empty string.
+fn fz_seed(k): i64 {
+    var len = 0;
+    if (k < 3) { len = 255; }
+    for (var i = 0; i < len; i = i + 1) {
+        var c = 0;
+        if      (k == 0) { c = i + 1; }
+        elif    (k == 1) { c = 27; }
+        elif    (i % 2 == 0) { c = 34; }
+        else    { c = 92; }
+        store8(g_in + i, c);
+    }
+    store8(g_in + len, 0);
+    return len;
+}
+
+# Iteration i: up to FZ_MAX random bytes in 1..255.
+fn fz_build(i): i64 {
+    g_x = 0x9E3779B97F4A7C15 ^ ((i + 1) * 0xBF58476D1CE4E5B9);
+    xs64(); xs64();
+    var len = fz_rand(FZ_MAX + 1);
+    for (var j = 0; j < len; j = j + 1) { store8(g_in + j, 1 + fz_rand(255)); }
+    store8(g_in + len, 0);
+    return len;
+}
+
+fn fz_fail(what, iter, code): i64 {
+    fz_say("  "); fz_say(what); fz_say(" "); fz_num(iter); fz_say(": property ");
+    if      (code == 1) { fz_say("(a) bound"); }
+    elif    (code == 2) { fz_say("(b) raw control byte"); }
+    else    { fz_say("(c) round trip"); }
+    fz_say(" failed\n");
+    return 0;
+}
+
+fn main(): i64 {
     alloc_init();
-    fuzz_main("test", 4);
-    println("fuzz: ok");
+    g_in = alloc(FZ_MAX + 1);
+    g_out = alloc(FZ_MAX * 6 + FZ_GUARD);
+    g_back = alloc(FZ_MAX + 1);
+    var bad = 0;
+    for (var k = 0; k < 4; k = k + 1) {
+        var r = fuzz_main(g_in, fz_seed(k));
+        if (r != 0) { fz_fail("seed", k, r); bad = bad + 1; }
+    }
+    for (var i = 0; i < ITERS; i = i + 1) {
+        var r = fuzz_main(g_in, fz_build(i));
+        if (r != 0) {
+            if (bad < 10) { fz_fail("iteration", i, r); }
+            bad = bad + 1;
+        }
+    }
+    fz_say("cdp escaper fuzz: 4 seeds + "); fz_num(ITERS); fz_say(" strings, ");
+    fz_num(bad); fz_say(" wrong\n");
+    if (bad > 0) { return 1; }
     return 0;
 }
 

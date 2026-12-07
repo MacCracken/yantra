@@ -20,6 +20,7 @@ fn test_login_redirects_to_dashboard() {
     yantra_click(session, "button[type=submit]");
     assert_streq(yantra_url(session), "https://example.com/dashboard", "redirect");
     yantra_close(session);
+    return assert_summary();   # non-zero when an assertion failed
 }
 
 var exit_code = test_login_redirects_to_dashboard();
@@ -59,16 +60,18 @@ job:
 - **Firefox / WebKit / Chrome / Safari via W3C WebDriver** (M2) —
   `yantra_web_open("firefox"/"webkit"/"chrome"/"safari")`, on the stdlib `sandhi` RPC layer.
 - **iOS via Appium/XCUITest** (M4) — `yantra_mobile_open("ios", "<bundleId>")`
-  + `yantra_tap` / `yantra_type` / `yantra_close`. **Live** (e2e 4/4 vs iOS 26.5 sim).
-- **Android via Appium/UiAutomator2** (M3) — same API. **Live** (e2e 4/4 vs an
-  android-34 x86_64 emulator).
+  + `yantra_tap` / `yantra_type` / `yantra_close`. **Live** (e2e in CI on an iOS
+  simulator).
+- **Android via Appium/UiAutomator2** (M3) — same API. **Live** (e2e in CI on an
+  Android emulator).
 
 **Resilience (M5):** auto-teardown of leaked sessions (`yantra_exit` /
 `yantra_teardown_all`), a structured error surface (`yantra_last_error`),
 retry-on-transient connects, and opt-in tracing spans (`yantra_trace_enable`).
 
-Verified live: CDP 11/11, WebDriver 9/9, iOS 4/4, Android 4/4 (+ M5 offline
-14/14). Runs on Linux x86_64 and **macOS arm64**.
+Every backend's e2e suite runs live in CI; the current pass counts are in
+[`docs/development/state.md`](docs/development/state.md). Runs on Linux x86_64
+and **macOS arm64**.
 
 **CI (M6):** the e2e suite runs against all five backends on every push/PR —
 Chromium + chromedriver + Firefox + WebKit on Linux, Android on an emulator

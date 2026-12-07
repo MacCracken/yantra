@@ -1,21 +1,25 @@
-# src/mobile.cyr — yantra's mobile-automation public API (M3: Android Appium).
+# src/mobile.cyr — yantra's mobile-automation public API (Appium: Android
+# UiAutomator2 [M3], iOS XCUITest [M4]).
 #
 # Appium is W3C WebDriver + mobile extensions, so a mobile session is a
 # WebDriver-transport session (transport = YANTRA_TP_WD) whose backend is the
-# shared wd handle. Element interaction reuses the WebDriver verbs in
-# webdriver.cyr (find/click/send_keys) and the transport-aware verbs in
-# web.cyr — `yantra_type`, `yantra_close`, `yantra_eval_*` work unchanged on a
-# mobile session. This file adds only what's mobile-specific: the Appium
-# session opener and `yantra_tap`. iOS (M4) shares the path via "ios".
+# shared wd handle, marked with its platform. Element interaction reuses the
+# WebDriver verbs in webdriver.cyr and the transport-aware verbs in web.cyr —
+# `yantra_type`, `yantra_text`, `yantra_close`, `yantra_eval_*` work unchanged
+# on a mobile session. This file holds the mobile side: the Appium endpoint
+# config (host, port, TLS pin, iOS simulator options), the session opener,
+# `yantra_tap` / `yantra_tap_now` and `yantra_mobile_source`, plus the
+# session-generic auto-teardown (`yantra_teardown_all` / `yantra_exit`), which
+# comes last in the module order because it closes sessions of either kind.
 #
-# Sessions open through `sandhi_wd_new_session` with Appium capabilities built
-# here (platformName / appium:automationName / appium:appPackage|bundleId).
-# We build caps directly rather than via `sandhi_ap_new_session`, which nests
-# extra caps under a non-standard `appium:extras` key.
+# Sessions open through wd_connect_timeout with Appium capabilities built here
+# (platformName / appium:automationName / appium:appPackage|bundleId). We build
+# caps directly rather than via `sandhi_ap_new_session`, which nests extra caps
+# under a non-standard `appium:extras` key.
 #
-# No `include` directives (bundle-safe). Depends on main.cyr (YANTRA_KIND_MOBILE),
-# webdriver.cyr (wd_*), and web.cyr (session/selector/auto-wait helpers) — all
-# precede it in the [lib] modules order — plus the stdlib `sandhi` RPC layer.
+# No `include` directives (bundle-safe). Depends on every module before it in the
+# [lib] modules order (main, runtime, security, cdp's builders, webdriver,
+# transport, web) plus the stdlib `sandhi` JSON builders.
 
 # Appium server port (default 4723). Override before yantra_mobile_open.
 var _yantra_appium_port = 4723;
@@ -24,11 +28,12 @@ fn yantra_mobile_port(): i64 { return _yantra_appium_port; }
 
 # Remote Appium endpoint (M8). Default 127.0.0.1 — local Appium, plain HTTP,
 # byte-identical to pre-0.8.2. `set_host` points at a remote Appium/cloud
-# device farm; a verified TLS pin switches it to HTTPS.
+# device farm (0 restores 127.0.0.1); a verified TLS pin switches it to HTTPS.
+# The setters here keep a copy of each string (1.2.1: they kept the pointer).
 var _yantra_mobile_host = "127.0.0.1";
 var _yantra_mobile_tls  = 0;
 var _yantra_mobile_pin_policy = 0;
-fn yantra_mobile_set_host(host): i64 { _yantra_mobile_host = host; return 0; }
+fn yantra_mobile_set_host(host): i64 { _yantra_mobile_host = _yantra_dup_or(host, "127.0.0.1"); return 0; }
 fn yantra_mobile_host(): i64 { return _yantra_mobile_host; }
 
 # Pin the Appium endpoint cert by a sigil-signed SPKI hash (Ed25519 / hybrid),
@@ -55,8 +60,8 @@ fn yantra_mobile_set_tls_pin_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk
 var _yantra_ios_device = 0;
 var _yantra_ios_version = 0;
 fn yantra_mobile_set_ios_device(name, version): i64 {
-    _yantra_ios_device = name;
-    _yantra_ios_version = version;
+    _yantra_ios_device = _yantra_dup_or(name, 0);
+    _yantra_ios_version = _yantra_dup_or(version, 0);
     return 0;
 }
 
@@ -66,7 +71,7 @@ fn yantra_mobile_set_ios_device(name, version): i64 {
 # duplicate and re-running its boot monitor. 0 = omit.
 var _yantra_ios_udid = 0;
 fn yantra_mobile_set_ios_udid(udid): i64 {
-    _yantra_ios_udid = udid;
+    _yantra_ios_udid = _yantra_dup_or(udid, 0);
     return 0;
 }
 
@@ -75,9 +80,10 @@ fn yantra_mobile_set_ios_udid(udid): i64 {
 # routinely exceeds it cold — Appium then SIGTERMs the build and the session
 # fails (`/status` from WDA :8100 never arrived). A cold build on a hosted CI
 # runner measured ~230s, so default to 6 min (Appium won't quit WDA before
-# yantra quits the session, whose budget is 7 min — see yantra_mobile_open).
-# Override down for fast/prebuilt WDA.
-var _yantra_ios_wda_timeout = 360000;
+# yantra quits the session — see yantra_mobile_open). Override down for
+# fast/prebuilt WDA.
+const _YANTRA_IOS_WDA_TIMEOUT_MS = 360000;
+var _yantra_ios_wda_timeout = _YANTRA_IOS_WDA_TIMEOUT_MS;
 fn yantra_mobile_set_ios_wda_launch_timeout(ms): i64 {
     _yantra_ios_wda_timeout = ms;
     return 0;
@@ -115,7 +121,7 @@ fn yantra_mobile_set_no_reset(on): i64 {
 # builds WDA itself).
 var _yantra_ios_prebuilt_wda = 0;
 fn yantra_mobile_set_ios_prebuilt_wda(app_path): i64 {
-    _yantra_ios_prebuilt_wda = app_path;
+    _yantra_ios_prebuilt_wda = _yantra_dup_or(app_path, 0);
     return 0;
 }
 
@@ -163,11 +169,29 @@ fn _mobile_caps(platform, app_id): i64 {
     return sandhi_json_build(root);
 }
 
+# The POST /session budget: 7 min, and always a minute past the iOS
+# appium:wdaLaunchTimeout so Appium finishes the WDA build before yantra gives
+# up on it. Through 1.2.0 it was a fixed 7 min, so a WDA timeout raised past
+# that was cut off mid-build. CHANGELOG [1.2.1]
+const _YANTRA_MOBILE_OPEN_MS = 420000;
+const _YANTRA_MOBILE_OPEN_SLACK_MS = 60000;
+fn _mobile_open_budget(ios): i64 {
+    if (ios == 1 && _yantra_ios_wda_timeout + _YANTRA_MOBILE_OPEN_SLACK_MS > _YANTRA_MOBILE_OPEN_MS) {
+        return _yantra_ios_wda_timeout + _YANTRA_MOBILE_OPEN_SLACK_MS;
+    }
+    return _YANTRA_MOBILE_OPEN_MS;
+}
+
 # Open a mobile session. platform is "android" (UiAutomator2) or "ios"
-# (XCUITest); app_id is the package / bundle id. Connects to a local Appium
-# server on the configured port. Returns a session handle or 0 on failure.
+# (XCUITest); app_id is the package / bundle id. Connects to the configured
+# Appium endpoint (host, port, TLS pin). Returns a session handle or 0 on
+# failure: NULL for a missing argument (1.2.1: a null platform crashed, a null
+# app id was sent as ""), BROWSER for an unknown platform, CONNECT when Appium
+# could not be reached, SESSION when it answered without a session.
 fn yantra_mobile_open(platform, app_id): i64 {
     _yantra_clear_err();
+    if (platform == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null platform"); return 0; }
+    if (app_id == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null app id"); return 0; }
     _yantra_span_enter("yantra.mobile_open");
     var caps = _mobile_caps(platform, app_id);
     if (caps == 0) {
@@ -175,42 +199,16 @@ fn yantra_mobile_open(platform, app_id): i64 {
         _yantra_span_exit();
         return 0;
     }
-    # Bounded retry. Mobile session creation can take minutes on first use
-    # (Appium installs the UiAutomator2 server / builds WebDriverAgent via
-    # xcodebuild), which exceeds sandhi's default RPC timeout — so we use
-    # wd_connect_timeout with a 7-min budget. It must outlast the iOS
-    # appium:wdaLaunchTimeout (default 6 min) so Appium finishes the WDA build
-    # before yantra gives up on the POST /session.
+    # Mobile session creation can take minutes on first use (Appium installs the
+    # UiAutomator2 server / builds WebDriverAgent via xcodebuild).
+    var ios = streq(platform, "ios");
     _wd_set_endpoint(_yantra_mobile_host, _yantra_mobile_tls, _yantra_mobile_pin_policy);
-    var n = _yantra_open_attempts_get();
-    var wd = 0;
-    var attempt = 1;
-    loop {
-        wd = wd_connect_timeout(_yantra_appium_port, caps, 420000);
-        if (wd != 0 || attempt >= n) { break; }
-        _yantra_backoff(attempt);
-        attempt = attempt + 1;
-    }
+    var wd = _yantra_wd_open(_yantra_appium_port, caps, _mobile_open_budget(ios), "Appium session create failed");
     if (wd == 0) {
-        # Detailed reason so a 0-return is diagnosable (transport/timeout vs HTTP
-        # status vs parse). stage: 1=resp null, 2=err_kind, 3=status, 4=body null,
-        # 5=no sessionId. See wd_connect_timeout.
-        var msg = alloc(128);
-        var mo = _cdp_b_cstr(msg, 0, "Appium session create failed (stage=");
-        mo = _cdp_b_int(msg, mo, wd_last_fail_stage());
-        mo = _cdp_b_cstr(msg, mo, " errkind=");
-        mo = _cdp_b_int(msg, mo, wd_last_fail_errkind());
-        mo = _cdp_b_cstr(msg, mo, "/");
-        mo = _cdp_b_cstr(msg, mo, sandhi_err_kind_name(wd_last_fail_errkind()));
-        mo = _cdp_b_cstr(msg, mo, " status=");
-        mo = _cdp_b_int(msg, mo, wd_last_fail_status());
-        mo = _cdp_b_cstr(msg, mo, ")");
-        store8(msg + mo, 0);
-        _yantra_set_err(YANTRA_ERR_SESSION, msg);
         _yantra_span_exit();
         return 0;
     }
-    wd_set_mobile(wd, 1);
+    wd_set_mobile(wd, if (ios == 1) { _WD_IOS } else { _WD_ANDROID });
     var w: YantraWd = wd;
     var s = _yantra_session_new(YANTRA_KIND_MOBILE, YANTRA_TP_WD, w, w);
     _yantra_register(s);
@@ -234,21 +232,30 @@ fn yantra_tap(session, selector): i64 {
 fn yantra_tap_now(session, selector): i64 {
     if (_yantra_args_ok(session, selector) == 0) { return 0; }
     _yantra_clear_err();
-    return _yantra_click_now(session, selector, "tap failed");
+    _yantra_span_enter("yantra.tap_now");
+    var r = _yantra_click_now(session, selector, "tap failed");
+    _yantra_span_exit();
+    return r;
 }
 
-# The current UI hierarchy as an XML cstr (Appium page source), or 0.
+# The current UI hierarchy as an XML cstr (Appium page source), or 0 with the
+# last error set. Decoded (through 1.1.0 this was the raw JSON token, so the XML
+# came back with its quotes and newlines still escaped), up to 16 MiB (through
+# 1.2.0 a source over 256 KiB, routine for a real screen, came back 0 with no
+# error). CHANGELOG [1.2.1]
 fn yantra_mobile_source(session): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    _yantra_clear_err();
     # A browser session's backend may be a CDP handle, which has no Appium source.
     if (yantra_session_kind(session) != YANTRA_KIND_MOBILE) {
         _yantra_set_err(YANTRA_ERR_BROWSER, "not a mobile session");
         return 0;
     }
-    var be = yantra_session_backend(session);
-    # Decoded through _wd_value_str: through 1.1.0 this was the raw JSON token,
-    # so the XML came back with its quotes and newlines still escaped.
-    return _wd_value_str(sandhi_ap_source(wd_base(be), wd_session_id(be)));
+    _yantra_span_enter("yantra.mobile_source");
+    var r = wd_source(yantra_session_backend(session));
+    if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "could not read the page source"); }
+    _yantra_span_exit();
+    return r;
 }
 
 # ── auto-teardown (M5) ────────────
@@ -257,7 +264,7 @@ fn yantra_mobile_source(session): i64 {
 # call this explicitly (or use yantra_exit). `yantra_close` zeroes each slot.
 fn yantra_teardown_all(): i64 {
     if (_yantra_sessions == 0) { return 0; }
-    for (var i = 0; i < _YANTRA_MAX_SESSIONS; i = i + 1) {
+    for (var i = 0; i < _yantra_reg_cap; i = i + 1) {
         var s = load64(_yantra_sessions + i * 8);
         if (s != 0) { yantra_close(s); }
     }

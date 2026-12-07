@@ -1,8 +1,9 @@
 # yantra — library entry point.
 #
 # This file holds the primitives every backend shares: the Selector
-# convention, the Session layout, and the Transport trait each protocol
-# implements. Keep it free of top-level `main()` / syscall(60) — yantra is a
+# convention, the Session layout, and the check modes and answers the
+# Transport trait (src/protocol/transport.cyr) speaks. Keep it free of
+# top-level `main()` / syscall(60) — yantra is a
 # LIBRARY. `cyrius distlib` concatenates the `[lib] modules` (this file
 # first) into `dist/yantra.cyr`, which downstream `.tcyr` files include.
 # See [docs/adr/0001-yantra-is-a-library-not-a-framework.md] for the shape
@@ -13,10 +14,12 @@
 # Selectors address UI elements. String-based, with a prefix hint:
 #   "#id"       CSS id selector
 #   ".class"    CSS class selector
-#   "@id/name"  Android UiAutomator2 resource-id
-#   "~label"    iOS XCUITest accessibility label
-#   "text:foo"  visible-text match (browser + mobile)
-#   otherwise   generic CSS / XPath (auto-detected by leading `/`)
+#   "@id/name"  the element whose id is name (browser); a resource id (Android)
+#   "~label"    accessibility id: iOS label / Android content-desc (mobile)
+#   "text:foo"  visible-text match (browser: an element's own text contains
+#               foo; mobile: exact text, label, name or value)
+#   "/…"        XPath, as written
+#   otherwise   CSS in a browser, a resource id on mobile
 #
 # Selectors are opaque strings here; each backend parses them into its
 # own query shape.
@@ -34,6 +37,9 @@ const _YANTRA_MODE_CLICK    = 1;   # visible, stable, enabled, receives events
 const _YANTRA_MODE_TYPE     = 2;   # visible, enabled, editable
 const _YANTRA_MODE_VISIBLE  = 3;   # is_visible
 const _YANTRA_MODE_ENABLED  = 4;   # is_enabled
+# PRESENT: still attached. The re-check after a failed op; it costs a round
+# trip on every transport, where ATTACHED's check can be free.
+const _YANTRA_MODE_PRESENT  = 5;
 
 const _YANTRA_CK_NONE     = 0;     # no element
 const _YANTRA_CK_READY    = 1;     # the mode's checks all pass
@@ -42,6 +48,9 @@ const _YANTRA_CK_DISABLED = 3;
 const _YANTRA_CK_READONLY = 4;
 const _YANTRA_CK_MOVING   = 5;
 const _YANTRA_CK_OBSCURED = 6;
+# The answers that end a wait at once (1.2.1): nothing will change by waiting.
+const _YANTRA_CK_DEAD     = 7;     # the browser / driver / session is gone
+const _YANTRA_CK_BADSEL   = 8;     # the selector does not parse, or names no element
 
 # --- Session ----------------------------------------------------------------
 # A session is a running browser page or mobile app attached to a
@@ -67,5 +76,5 @@ fn yantra_session_backend(s) { return load64(s + 8); }
 fn yantra_session_flags(s)   { return load64(s + 16); }
 
 fn yantra_version() {
-    return "1.2.0";
+    return "1.2.1";
 }

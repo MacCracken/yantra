@@ -14,7 +14,7 @@
 include "lib/yantra.cyr"
 
 fn test_open_settings() {
-    yantra_mobile_set_ios_device("iPhone 17", "18.6");
+    yantra_mobile_set_ios_device("iPhone 17", "26.5");
     # XCUITest; Appium on the default port 4723.
     var m = yantra_mobile_open("ios", "com.apple.Preferences");
     assert_nonnull(m, "open ios session");
@@ -23,7 +23,7 @@ fn test_open_settings() {
     assert_neq(yantra_mobile_source(m), 0, "got page source");
 
     # Tap a native cell by accessibility id (~) — the iOS a11y label.
-    yantra_tap(m, "~General");
+    assert_eq(yantra_tap(m, "~General"), 1, "tap General");
 
     yantra_close(m);
     return assert_summary();

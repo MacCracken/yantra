@@ -134,6 +134,20 @@ fn main() {
     assert_eq(sandhi_rpc_get_default_tls_policy("https://grid.example.com:4444"), pol2,
       "sandhi registry stores + returns the policy by base URL");
 
+    # 1.2.1: a pin that is not a SHA-256 hex digest is refused at set time, signed
+    # or not (it was accepted, and every connection then failed to match it).
+    var b64 = "sha256/n4bQgYhMfWWaL+qgxVrQFaO/TxsrC4Is0V1sFbDwCgg=";
+    ed25519_sign(sk, b64, strlen(b64), sig);
+    assert(yantra_tls_pin_verify_ed25519(b64, sig, pk) == 0, "a base64 pin is refused");
+    assert_eq(yantra_last_error(), YANTRA_ERR_VERIFY, "a base64 pin: VERIFY");
+    var short = "9f86d081";
+    ed25519_sign(sk, short, strlen(short), sig);
+    assert(yantra_tls_pin_verify_ed25519(short, sig, pk) == 0, "a short pin is refused, signed or not");
+    assert_streq(yantra_last_error_str(), "pin is not a SHA-256 hex digest", "a short pin: refused for its format");
+    var colons = "9f:86:d0:81:88:4c:7d:65:9a:2f:ea:a0:c5:5a:d0:15:a3:bf:4f:1b:2b:0b:82:2c:d1:5d:6c:15:b0:f0:0a:08";
+    ed25519_sign(sk, colons, strlen(colons), sig);
+    assert(yantra_tls_pin_verify_ed25519(colons, sig, pk) != 0, "a colon-separated SHA-256 pin is accepted");
+
     return assert_summary();
 }
 

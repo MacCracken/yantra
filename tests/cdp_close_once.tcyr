@@ -51,6 +51,20 @@ fn main() {
     sys_close(rfd);
     sys_close(wfd);
 
+    # 1.2.1: a second close (a second yantra_close of the same session) closes
+    # nothing. Through 1.2.0 it called ws_close again, which closed the socket's
+    # number again; by then the number belongs to this new pipe.
+    test_group("1.2.1 — a second cdp_close closes nothing");
+    var pf2[8];
+    assert_eq(sys_pipe(&pf2), 0, "a new pipe, on the numbers the first close freed");
+    var r2 = load32(&pf2);
+    var w2 = load32(&pf2 + 4);
+    cdp_close(cdp);
+    assert(sys_fcntl(r2, 1, 0) >= 0, "the new pipe's read end is still open");
+    assert_eq(sys_write(w2, "y", 1), 1, "the new pipe's write end is still open");
+    sys_close(r2);
+    sys_close(w2);
+
     test_group("1.0.9 — cdp_close(0) is safe");
     assert_eq(cdp_close(0), 0, "cdp_close(0) returns 0");
 

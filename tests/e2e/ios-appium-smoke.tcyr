@@ -2,16 +2,17 @@
 # Simulator + Appium server (XCUITest). Mobile analog of the web e2e: it drives
 # the built-in Settings app (com.apple.Preferences) through the Appium backend.
 #
-# STATUS: live on macOS only (needs Xcode + an iOS Simulator runtime + a running
-# Appium server with the xcuitest driver). Not in the Linux CI; it's the M6
-# device-matrix's job. Compile+link verified on Linux; run on the `ecb` Mac.
+# STATUS: live and gating in CI (the macOS e2e-ios job, which rewrites the
+# device lines for the runner's simulator). Needs Xcode, an iOS Simulator
+# runtime and a running Appium server with the xcuitest driver; run locally on a
+# Mac (the `ecb` box).
 #
 # Run (on macOS, with a booted simulator + Appium up on :4723):
 #   appium &
 #   cyrius test tests/e2e/ios-appium-smoke.tcyr
 #
 # If Appium can't auto-pick the simulator, set the target first in code:
-#   yantra_mobile_set_ios_device("iPhone 16", "18.2")
+#   yantra_mobile_set_ios_device("iPhone 17", "26.5")
 
 # Full chain: net → tls bridge → sandhi (WebDriver/Appium RPC) + ws + json.
 include "lib/net.cyr"
@@ -71,11 +72,37 @@ fn main() {
     assert(yantra_text(s, "//XCUIElementTypeCell//XCUIElementTypeStaticText") != 0, "text of a cell label");
     assert(yantra_is_visible(s, "~yantra.no.such.element") == 0, "is_visible of nothing is 0");
 
+    # 1.2.1: text: works on iOS (it sent the Android-only UiSelector strategy,
+    # which XCUITest refuses), and ~ finds by accessibility id. Both are built
+    # from a label read off the screen, so no iOS version's wording is assumed.
+    var lbl = yantra_text(s, "//XCUIElementTypeCell//XCUIElementTypeStaticText");
+    if (lbl != 0) {
+        var ts = alloc(strlen(lbl) + 8);
+        var o = _cdp_b_cstr(ts, 0, "text:");
+        o = _cdp_b_cstr(ts, o, lbl);
+        store8(ts + o, 0);
+        assert(yantra_is_visible(s, ts) == 1, "a text: selector finds a label on iOS");
+    }
+    var nm = yantra_attr(s, "//XCUIElementTypeCell//XCUIElementTypeStaticText", "name");
+    if (nm != 0) {
+        var ns = alloc(strlen(nm) + 4);
+        var no = _cdp_b_cstr(ns, 0, "~");
+        no = _cdp_b_cstr(ns, no, nm);
+        store8(ns + no, 0);
+        assert(yantra_is_visible(s, ns) == 1, "a ~ selector finds an element by accessibility id");
+    }
+
     # Tap the first Settings table cell (xpath strategy → wd_find + wd_click on
     # a real native element). Version-independent: Settings always has cells.
     assert(yantra_tap(s, "//XCUIElementTypeCell") == 1, "tap first Settings cell");
 
     yantra_close(s);
+
+    # 1.2.1: a closed session fails at once with CONNECT.
+    var t0 = clock_now_ms();
+    assert(yantra_tap(s, "//XCUIElementTypeCell") == 0, "tap on a closed session fails");
+    assert(clock_now_ms() - t0 < 1000, "a closed session fails at once");
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "a closed session: CONNECT");
     return assert_summary();
 }
 

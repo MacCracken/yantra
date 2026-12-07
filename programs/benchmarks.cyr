@@ -26,7 +26,8 @@
 # stdlib transports in dependency order — same chain as programs/smoke.cyr.
 # src/web.cyr is transport-aware (CDP + WebDriver) and rides runtime.cyr's
 # error codes + webdriver.cyr's sandhi_wd_* path, so the full chain is needed
-# even though this program exercises only the CDP operations.
+# — the default run drives Chromium over CDP, `chrome` / `firefox` / `webkit` /
+# `safari` as argv[1] drive that browser over WebDriver.
 include "lib/net.cyr"
 include "lib/mmap.cyr"
 include "lib/fnptr.cyr"
@@ -39,6 +40,7 @@ include "lib/ws.cyr"
 include "lib/sakshi.cyr"
 include "lib/sandhi.cyr"
 include "lib/bench.cyr"
+include "lib/args.cyr"
 
 # yantra library modules — same order as cyrius.cyml [lib] modules.
 include "src/main.cyr"
@@ -66,10 +68,21 @@ fn _bm_flow() {
     return yantra_eval_bool(_bsess, "(document.querySelector(\"#c\").checked)");
 }
 
+# Time `n` runs of `fp`, then print the heap each run left behind: what the
+# global bump allocator grew by, divided by n (1.2.1: each command now runs in
+# its session's arena, so steady state should leave little or nothing).
 fn _bm_run(label, fp, n): i64 {
     var b = bench_new(label);
+    var a0 = alloc_used();
     bench_run(b, fp, n);
+    var per = (alloc_used() - a0) / n;
     bench_report(b);
+    var m = alloc(96);
+    var o = _cdp_b_cstr(m, 0, "    heap left per op: ");
+    o = _cdp_b_int(m, o, per);
+    o = _cdp_b_cstr(m, o, " bytes");
+    store8(m + o, 0);
+    println(m);
     return 0;
 }
 
@@ -86,10 +99,16 @@ fn main() {
     println("  mobile/ios     tap+assert             vs Appium (XCUITest)      [M4]");
     println("");
 
-    _bsess = yantra_web_open("chromium");
+    # The browser from argv[1]: "chromium" (CDP, the default) or a WebDriver
+    # browser ("chrome", "firefox", "webkit", "safari") on its driver's port.
+    args_init();
+    var browser = "chromium";
+    if (argc() > 1) { browser = argv(1); }
+    _bsess = yantra_web_open(browser);
     if (_bsess == 0) {
-        println("No live Chromium on the CDP port — skipping live benchmarks.");
-        println("Start one with:  chromium --headless=new --remote-debugging-port=9222 about:blank &");
+        println("No live browser for that backend — skipping live benchmarks.");
+        println("CDP:        chromium --headless=new --remote-debugging-port=9222 about:blank &");
+        println("WebDriver:  chromedriver --port=9515 &   then run with the argument `chrome`");
         println("(primitive decode micro-benchmarks live in tests/yantra.bcyr)");
         return 0;
     }
@@ -97,7 +116,9 @@ fn main() {
     # Warm up the page + connection before timing.
     yantra_navigate(_bsess, _BDATA);
 
-    println("yantra (Chromium/CDP), per-operation round trip:");
+    print("yantra (", 8);
+    print(browser, strlen(browser));
+    println("), per-operation round trip:");
     _bm_run("web.navigate(data)",            &_bm_nav,   50);
     _bm_run("web.eval(querySelector)",       &_bm_eval, 100);
     _bm_run("web.click_now",                 &_bm_click_now, 100);

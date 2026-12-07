@@ -1,7 +1,8 @@
 # src/web.cyr — yantra's browser-automation public API.
 #
 # The verbs a `.tcyr` test calls: yantra_web_open / yantra_navigate /
-# yantra_click / yantra_click_now / yantra_type / yantra_url / yantra_eval_* /
+# yantra_click / yantra_click_now / yantra_type / yantra_text / yantra_attr /
+# yantra_is_visible / yantra_is_enabled / yantra_url / yantra_eval_* /
 # yantra_close. Backend selection lives here:
 #   "chromium" → CDP backend  (src/protocol/cdp.cyr, over ws.cyr)        [M1]
 #   "chrome"   → WebDriver     (chromedriver; src/protocol/webdriver.cyr) [M2]
@@ -10,16 +11,22 @@
 #   "safari"   → WebDriver     (safaridriver)                             [M6]
 # Mobile (Appium) opens in mobile.cyr and drives elements through these verbs.
 #
-# Every verb dispatches through the session's `dyn Transport` (src/main.cyr):
-# CDP evaluates page JS over Runtime.evaluate, WebDriver finds W3C elements and
-# acts on them. Both share the auto-wait loop below.
+# Every verb dispatches through the session's `dyn Transport`
+# (src/protocol/transport.cyr): CDP evaluates page JS over Runtime.evaluate,
+# WebDriver finds W3C elements and acts on them. Both share the auto-wait loop
+# below.
 #
 # No `include` directives (see cdp.cyr header) — concatenated into the bundle,
-# resolved by the consumer / the link-check program. Depends on main.cyr
-# (session + Transport), runtime.cyr, cdp.cyr and webdriver.cyr (all precede it).
+# resolved by the consumer / the link-check program. Depends on main.cyr,
+# runtime.cyr, security.cyr, cdp.cyr, webdriver.cyr and transport.cyr (all
+# precede it).
 
 # Connection ports. 0 for the WebDriver port means "use the per-browser
-# default" (chromedriver 9515, geckodriver/webkitwebdriver 4444).
+# default" (chromedriver 9515, geckodriver/webkitwebdriver 4444, safaridriver
+# 4445).
+const _YANTRA_PORT_CHROMEDRIVER = 9515;
+const _YANTRA_PORT_W3C          = 4444;
+const _YANTRA_PORT_SAFARIDRIVER = 4445;
 var _yantra_cdp_port = 9222;
 var _yantra_wd_port  = 0;
 fn yantra_web_set_cdp_port(p): i64 { _yantra_cdp_port = p; return 0; }
@@ -27,20 +34,21 @@ fn yantra_web_cdp_port(): i64 { return _yantra_cdp_port; }
 fn yantra_web_set_wd_port(p): i64 { _yantra_wd_port = p; return 0; }
 
 # Remote WebDriver endpoint (M8). Default 127.0.0.1 — local driver, plain HTTP,
-# byte-identical to pre-0.8.2. `set_host` points at a remote grid; a verified
-# TLS pin (below) switches it to HTTPS. Only the WebDriver browsers
-# (chrome/firefox/webkit/safari) honor these — chromium/CDP is localhost-only.
+# byte-identical to pre-0.8.2. `set_host` points at a remote grid (0 restores
+# 127.0.0.1); a verified TLS pin (below) switches it to HTTPS. Only the
+# WebDriver browsers (chrome/firefox/webkit/safari) honor these — chromium/CDP
+# is localhost-only. The host is copied (1.2.1: the caller's pointer was kept
+# and read at open time).
 var _yantra_web_host = "127.0.0.1";
 var _yantra_web_tls  = 0;
 var _yantra_web_pin_policy = 0;
-fn yantra_web_set_host(host): i64 { _yantra_web_host = host; return 0; }
+fn yantra_web_set_host(host): i64 { _yantra_web_host = _yantra_dup_or(host, "127.0.0.1"); return 0; }
 fn yantra_web_host(): i64 { return _yantra_web_host; }
 
 # Pin the WebDriver endpoint cert by a sigil-signed SPKI hash. Verifies the
 # signature (Ed25519, or hybrid Ed25519+ML-DSA-65); on success switches the
-# endpoint to HTTPS and registers the pin so every per-action call enforces it
-# (via sandhi's endpoint-keyed default TLS-policy registry). Returns 1 on a
-# good signature, else 0 (YANTRA_ERR_VERIFY). See src/security.cyr.
+# endpoint to HTTPS and pins every call to it. Returns 1 on a good signature,
+# else 0 (YANTRA_ERR_VERIFY). See src/security.cyr.
 fn yantra_web_set_tls_pin_ed25519(spki_hex, ed_sig, ed_pk): i64 {
     var pol = yantra_tls_pin_verify_ed25519(spki_hex, ed_sig, ed_pk);
     if (pol == 0) { return 0; }
@@ -65,8 +73,12 @@ fn yantra_web_set_tls_pin_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk): 
 const _YANTRA_WAIT_MS = 5;
 # Private, and a var only so tests/actionability.tcyr can shorten it.
 var _yantra_wait_timeout_ms = 5000;
+# How long yantra_navigate waits for a CDP page to finish loading: Playwright's
+# navigation timeout. (Over WebDriver, Navigate To itself waits for the load.)
+const _YANTRA_NAV_TIMEOUT_MS = 30000;
 
 fn _web_autowait(s): i64 { return yantra_session_flags(s) & YANTRA_FLAG_AUTOWAIT; }
+fn _web_tp(s): i64 { return load64(s + 24); }
 
 # The deadline for a wait that starts now: 5 s on, or now itself (a single
 # pass) when the session has auto-wait off.
@@ -85,37 +97,66 @@ fn _yantra_ck_reason(ck): i64 {
     return "element not actionable";
 }
 
-# Set the error for an element wait that ran out with `last` as its last answer.
+# Set the error for an element wait that ended with `last` as its answer:
+# NO_ELEMENT when nothing matched, CONNECT when the browser or driver is gone,
+# ACTION for a selector it refused, else NOT_ACTIONABLE with the reason.
 fn _yantra_wait_fail(last): i64 {
     if (last == _YANTRA_CK_NONE) { return _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); }
+    if (last == _YANTRA_CK_DEAD) {
+        return _yantra_set_err(YANTRA_ERR_CONNECT, "the browser or driver no longer answers");
+    }
+    if (last == _YANTRA_CK_BADSEL) { return _yantra_set_err(YANTRA_ERR_ACTION, "invalid selector"); }
     return _yantra_set_err(YANTRA_ERR_NOT_ACTIONABLE, _yantra_ck_reason(last));
 }
 
-# Wait until `sel` matches an element that passes `mode`'s checks. Returns the
-# transport's element reference, or 0 with the last error set: NO_ELEMENT when
-# nothing ever matched at the end, NOT_ACTIONABLE (with the reason) when it
-# matched but failed a check.
-fn _yantra_wait_el(session, sel, mode): i64 {
+# One locate + check of `sel` under `mode`: the answer, and the element
+# reference through `el_out` (an 8-byte slot).
+fn _yantra_probe(t: dyn Transport, sel, mode, el_out): i64 {
+    var el = t.locate(sel);
+    store64(el_out, el);
+    if (el == 0) { return _YANTRA_CK_NONE; }
+    if (el < 0) { return 0 - el; }
+    return t.check(el, mode);
+}
+
+# Wait until `sel` matches an element that passes `mode`'s checks or `deadline`
+# passes, after at least one pass. Returns the transport's element reference,
+# or 0 with the last error set: NO_ELEMENT when nothing ever matched,
+# NOT_ACTIONABLE (with the last reason) when something matched but failed a
+# check. A dead session or a refused selector ends the wait at once: waiting
+# cannot change either, and through 1.2.0 each cost the whole 5 s and reported
+# NO_ELEMENT. A pass that matched nothing after earlier passes had matched no
+# longer hides that they did. CHANGELOG [1.2.1]
+fn _yantra_wait_until(session, sel, mode, deadline): i64 {
     var t = _yantra_t(session);
-    var deadline = _yantra_deadline(session);
-    var last = _YANTRA_CK_NONE;
+    var seen = _YANTRA_CK_NONE;
+    var elv[8];
     loop {
-        var el = t.locate(sel);
-        last = if (el == 0) { _YANTRA_CK_NONE } else { t.check(el, mode) };
-        if (last == _YANTRA_CK_READY) { return el; }
-        if (clock_now_ms() >= deadline) { break; }
-        _yantra_sleep_ms(_YANTRA_WAIT_MS);
+        var start = clock_now_ms();
+        var ck = _yantra_probe(t, sel, mode, &elv);
+        if (ck == _YANTRA_CK_READY) { return load64(&elv); }
+        if (ck >= _YANTRA_CK_DEAD) { seen = ck; break; }
+        if (ck != _YANTRA_CK_NONE) { seen = ck; }
+        var now = clock_now_ms();
+        if (now >= deadline) { break; }
+        # Passes start 5 ms apart: a pass that took longer (a click check waits two
+        # frames) starts the next at once. CHANGELOG [1.2.1]
+        if (start + _YANTRA_WAIT_MS > now) { _yantra_sleep_ms(start + _YANTRA_WAIT_MS - now); }
     }
-    _yantra_wait_fail(last);
+    _yantra_wait_fail(seen);
     return 0;
 }
 
-# Wait until document.readyState === "complete". Returns 1, or 0 at the deadline.
-fn _web_wait_ready(session): i64 {
+# Wait until the page reports document.readyState "complete" or `deadline`
+# passes. Returns 1; 0 at the deadline; -1 as soon as the session is gone (a
+# read that fails is followed by one look at the session, so a dead one does not
+# spin to the deadline).
+fn _web_wait_ready(session, deadline): i64 {
     var t = _yantra_t(session);
-    var deadline = _yantra_deadline(session);
     loop {
-        if (t.eval_bool("document.readyState===\"complete\"") == 1) { return 1; }
+        var st = t.eval_str("document.readyState");
+        if (st != 0 && streq(st, "complete") == 1) { return 1; }
+        if (st == 0 && t.check("html", _YANTRA_MODE_ATTACHED) == _YANTRA_CK_DEAD) { return 0 - 1; }
         if (clock_now_ms() >= deadline) { break; }
         _yantra_sleep_ms(_YANTRA_WAIT_MS);
     }
@@ -130,24 +171,84 @@ fn _yantra_args_ok(session, selector): i64 {
     return 1;
 }
 
+# What an element verb does once its element is ready.
+const _YANTRA_OP_CLICK = 1;
+const _YANTRA_OP_TYPE  = 2;
+const _YANTRA_OP_TEXT  = 3;
+const _YANTRA_OP_ATTR  = 4;
+
+# Run `op` on `el` (`arg`: the text to type or the attribute name).
+fn _yantra_op(t: dyn Transport, op, el, arg): i64 {
+    if (op == _YANTRA_OP_CLICK) { return t.click(el); }
+    if (op == _YANTRA_OP_TYPE)  { return t.send_keys(el, arg); }
+    if (op == _YANTRA_OP_TEXT)  { return t.text(el); }
+    return t.attr(el, arg);
+}
+
+# Wait for `sel` to pass `mode`, then run `op` on it. When the op fails and the
+# element no longer passes, the page changed between the check and the act (the
+# element was replaced, detached or covered), so wait again on the same
+# deadline. Through 1.2.0 that was an ACTION failure, or for attr a wrong
+# "absent". CHANGELOG [1.2.1]
+# Returns the op's answer; 0 with the wait's error when the element never got
+# ready; or 0 with no error when the op failed on an element that still passes,
+# a failure the caller names.
+# Between a failed op and the next attempt: 5 ms, doubling to 100 ms, so a page
+# that keeps changing under the act is not hammered with retries.
+const _YANTRA_RETRY_MAX_MS = 100;
+
+fn _yantra_wait_act(session, sel, mode, op, arg): i64 {
+    var t = _yantra_t(session);
+    var deadline = _yantra_deadline(session);
+    var pause = _YANTRA_WAIT_MS;
+    loop {
+        var el = _yantra_wait_until(session, sel, mode, deadline);
+        if (el == 0) { return 0; }
+        var r = _yantra_op(t, op, el, arg);
+        if (r != 0) { return r; }
+        if (clock_now_ms() >= deadline) { break; }
+        # The re-check costs a round trip even where the mode's own check is free
+        # (a W3C find answers only attached elements, so ATTACHED skips the call).
+        var again = if (mode == _YANTRA_MODE_ATTACHED) { _YANTRA_MODE_PRESENT } else { mode };
+        var ck = t.check(el, again);
+        if (ck == _YANTRA_CK_READY) { break; }
+        if (ck >= _YANTRA_CK_DEAD) { _yantra_wait_fail(ck); break; }
+        _yantra_sleep_ms(pause);
+        pause = pause * 2;
+        if (pause > _YANTRA_RETRY_MAX_MS) { pause = _YANTRA_RETRY_MAX_MS; }
+    }
+    return 0;
+}
+
+# Name the failure of an op that ran on a ready element: `_yantra_wait_act`
+# returned 0 and set no error.
+fn _yantra_op_failed(what): i64 {
+    if (_yantra_err_code == YANTRA_OK) { _yantra_set_err(YANTRA_ERR_ACTION, what); }
+    return 0;
+}
+
 # Wait for `selector` to pass `mode`, then click it. `what` names the verb in
 # the ACTION error ("click failed" / "tap failed").
 fn _yantra_click_when(session, selector, mode, what): i64 {
-    var el = _yantra_wait_el(session, selector, mode);
-    if (el == 0) { return 0; }
-    var t = _yantra_t(session);
-    var r = t.click(el);
-    if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, what); }
+    var r = _yantra_wait_act(session, selector, mode, _YANTRA_OP_CLICK, 0);
+    if (r == 0) { _yantra_op_failed(what); }
     return r;
 }
 
-# One locate, no checks, then click: the `_now` opt-out.
+# One locate, no checks, then click: the `_now` opt-out. A failed click is
+# named by one more look at the element: NO_ELEMENT when it is not there (over
+# CDP, whose locate cannot tell; it read "click failed"), ACTION when it is.
 fn _yantra_click_now(session, selector, what): i64 {
     var t = _yantra_t(session);
     var el = t.locate(selector);
-    if (el == 0) { _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); return 0; }
+    if (el == 0) { _yantra_wait_fail(_YANTRA_CK_NONE); return 0; }
+    if (el < 0) { _yantra_wait_fail(0 - el); return 0; }
     var r = t.click(el);
-    if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, what); }
+    if (r == 0) {
+        var ck = t.check(el, _YANTRA_MODE_PRESENT);
+        if (ck == _YANTRA_CK_READY) { _yantra_set_err(YANTRA_ERR_ACTION, what); }
+        else { _yantra_wait_fail(ck); }
+    }
     return r;
 }
 
@@ -209,19 +310,36 @@ fn _web_open_cdp(port): i64 {
     return s;
 }
 
-# Open a WebDriver session with bounded retry. Returns a registered session or 0.
-fn _web_wd_open(port, caps): i64 {
-    _wd_set_endpoint(_yantra_web_host, _yantra_web_tls, _yantra_web_pin_policy);
+# Open a WebDriver / Appium session with bounded retry, within `budget_ms` a
+# try. Returns a wd handle, or 0 with the last error set from the failure:
+# CONNECT when the driver could not be reached, SESSION when it answered
+# without a session (VERIFY for a pin that could not be registered), with the
+# stage, error kind and HTTP status in the message. Only an attempt that never
+# reached the driver is retried. Through 1.2.0 the web path retried a driver
+# that had refused the capabilities (four browser launches) and reported
+# CONNECT, and the mobile path retried after a 7 min timeout (a POST /session
+# that may have started a session) and always reported SESSION.
+# CHANGELOG [1.2.1]
+fn _yantra_wd_open(port, caps, budget_ms, what): i64 {
     var n = _yantra_open_attempts_get();
     var wd = 0;
     var attempt = 1;
     loop {
-        wd = wd_connect(port, caps);
+        wd = wd_connect_timeout(port, caps, budget_ms);
         if (wd != 0 || attempt >= n) { break; }
+        if (wd_last_fail_retryable() == 0) { break; }
         _yantra_backoff(attempt);
         attempt = attempt + 1;
     }
-    if (wd == 0) { _yantra_set_err(YANTRA_ERR_CONNECT, "could not create WebDriver session"); return 0; }
+    if (wd == 0) { _yantra_set_err(wd_last_fail_code(), wd_last_fail_msg(what)); }
+    return wd;
+}
+
+# Open a WebDriver browser session. Returns a registered session or 0.
+fn _web_wd_open(port, caps): i64 {
+    _wd_set_endpoint(_yantra_web_host, _yantra_web_tls, _yantra_web_pin_policy);
+    var wd = _yantra_wd_open(port, caps, _WD_OPEN_MS, "WebDriver session create failed");
+    if (wd == 0) { return 0; }
     var w: YantraWd = wd;
     var s = _yantra_session_new(YANTRA_KIND_WEB, YANTRA_TP_WD, w, w);
     _yantra_register(s);
@@ -231,41 +349,58 @@ fn _web_wd_open(port, caps): i64 {
 # ── public API ────────────
 
 # Open a browser session. Returns a session handle or 0 on failure (see
-# yantra_last_error). Retries transient connect failures; registers the session
-# for auto-teardown.
+# yantra_last_error). Retries a driver that is not listening yet; registers the
+# session for auto-teardown.
 fn yantra_web_open(browser): i64 {
     _yantra_clear_err();
     if (browser == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null browser"); return 0; }
     _yantra_span_enter("yantra.web_open");
+    var port = 0;
+    var caps = 0;
+    if      (streq(browser, "chrome") == 1)  { port = _YANTRA_PORT_CHROMEDRIVER; caps = _web_caps_chrome(); }
+    elif    (streq(browser, "firefox") == 1) { port = _YANTRA_PORT_W3C; caps = _web_caps_firefox(); }
+    elif    (streq(browser, "webkit") == 1)  { port = _YANTRA_PORT_W3C; caps = _web_caps_webkit(); }
+    elif    (streq(browser, "safari") == 1)  { port = _YANTRA_PORT_SAFARIDRIVER; caps = _web_caps_safari(); }
     var s = 0;
-    if      (streq(browser, "chromium") == 1) { s = _web_open_cdp(_yantra_cdp_port); }
-    elif    (streq(browser, "chrome") == 1)   { s = _web_wd_open(_web_wd_port_or(9515), _web_caps_chrome()); }
-    elif    (streq(browser, "firefox") == 1)  { s = _web_wd_open(_web_wd_port_or(4444), _web_caps_firefox()); }
-    elif    (streq(browser, "webkit") == 1)   { s = _web_wd_open(_web_wd_port_or(4444), _web_caps_webkit()); }
-    elif    (streq(browser, "safari") == 1)   { s = _web_wd_open(_web_wd_port_or(4445), _web_caps_safari()); }
-    else    { _yantra_set_err(YANTRA_ERR_BROWSER, "unsupported browser (chromium/chrome/firefox/webkit/safari)"); }
+    if (streq(browser, "chromium") == 1) { s = _web_open_cdp(_yantra_cdp_port); }
+    elif (caps != 0) { s = _web_wd_open(_web_wd_port_or(port), caps); }
+    else { _yantra_set_err(YANTRA_ERR_BROWSER, "unsupported browser (chromium/chrome/firefox/webkit/safari)"); }
     _yantra_span_exit();
     return s;
 }
 
-# Navigate to url. With auto-wait, blocks until the document is complete.
+# Navigate to url. With auto-wait, over CDP, blocks until the document is
+# complete (WebDriver's Navigate To already waits for the load). Returns 1, or
+# 0 with YANTRA_ERR_NAV when the navigation failed or the page did not finish
+# loading within 30 s. Through 1.2.0 a page that never finished loading
+# returned 1 after the 5 s element wait. CHANGELOG [1.2.1]
 fn yantra_navigate(session, url): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    if (url == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null url"); return 0; }
     _yantra_clear_err();
     _yantra_span_enter("yantra.navigate");
     var t = _yantra_t(session);
     var ok = t.navigate(url);
     if (ok == 0) { _yantra_set_err(YANTRA_ERR_NAV, "navigation failed"); }
-    elif (_web_autowait(session) != 0) { _web_wait_ready(session); }
+    elif (_web_autowait(session) != 0 && _web_tp(session) == YANTRA_TP_CDP) {
+        var w = _web_wait_ready(session, clock_now_ms() + _YANTRA_NAV_TIMEOUT_MS);
+        if (w == 0) { _yantra_set_err(YANTRA_ERR_NAV, "page did not finish loading"); ok = 0; }
+        if (w < 0) { _yantra_wait_fail(_YANTRA_CK_DEAD); ok = 0; }
+    }
     _yantra_span_exit();
     return ok;
 }
 
-# Current page URL as a cstr, or 0.
+# Current page URL as a cstr, or 0 with YANTRA_ERR_ACTION.
 fn yantra_url(session): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    _yantra_clear_err();
+    _yantra_span_enter("yantra.url");
     var t = _yantra_t(session);
-    return t.url();
+    var r = t.url();
+    if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "could not read the page URL"); }
+    _yantra_span_exit();
+    return r;
 }
 
 # Click the first element matching selector. With auto-wait, waits for it first.
@@ -282,22 +417,21 @@ fn yantra_click(session, selector): i64 {
 fn yantra_click_now(session, selector): i64 {
     if (_yantra_args_ok(session, selector) == 0) { return 0; }
     _yantra_clear_err();
-    return _yantra_click_now(session, selector, "click failed");
+    _yantra_span_enter("yantra.click_now");
+    var r = _yantra_click_now(session, selector, "click failed");
+    _yantra_span_exit();
+    return r;
 }
 
-# Type text into the element matching selector. With auto-wait, waits first.
+# Type text into the element matching selector, replacing its value (1.2.1:
+# every backend; WebDriver appended). With auto-wait, waits first.
 fn yantra_type(session, selector, text): i64 {
     if (_yantra_args_ok(session, selector) == 0) { return 0; }
     if (text == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null text"); return 0; }
     _yantra_clear_err();
     _yantra_span_enter("yantra.type");
-    var r = 0;
-    var el = _yantra_wait_el(session, selector, _YANTRA_MODE_TYPE);
-    if (el != 0) {
-        var t = _yantra_t(session);
-        r = t.send_keys(el, text);
-        if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "type failed"); }
-    }
+    var r = _yantra_wait_act(session, selector, _YANTRA_MODE_TYPE, _YANTRA_OP_TYPE, text);
+    if (r == 0) { _yantra_op_failed("type failed"); }
     _yantra_span_exit();
     return r;
 }
@@ -315,13 +449,8 @@ fn yantra_text(session, selector): i64 {
     if (_yantra_args_ok(session, selector) == 0) { return 0; }
     _yantra_clear_err();
     _yantra_span_enter("yantra.text");
-    var r = 0;
-    var el = _yantra_wait_el(session, selector, _YANTRA_MODE_ATTACHED);
-    if (el != 0) {
-        var t = _yantra_t(session);
-        r = t.text(el);
-        if (r == 0) { _yantra_set_err(YANTRA_ERR_ACTION, "could not read element text"); }
-    }
+    var r = _yantra_wait_act(session, selector, _YANTRA_MODE_ATTACHED, _YANTRA_OP_TEXT, 0);
+    if (r == 0) { _yantra_op_failed("could not read element text"); }
     _yantra_span_exit();
     return r;
 }
@@ -334,14 +463,19 @@ fn yantra_attr(session, selector, name): i64 {
     if (name == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null attribute name"); return 0; }
     _yantra_clear_err();
     _yantra_span_enter("yantra.attr");
-    var r = 0;
-    var el = _yantra_wait_el(session, selector, _YANTRA_MODE_ATTACHED);
-    if (el != 0) {
-        var t = _yantra_t(session);
-        r = t.attr(el, name);
-    }
+    var r = _yantra_wait_act(session, selector, _YANTRA_MODE_ATTACHED, _YANTRA_OP_ATTR, name);
     _yantra_span_exit();
     return r;
+}
+
+# One look at selector under `mode`, no wait: the answer. A dead session or a
+# refused selector sets its error; nothing matching sets none.
+fn _yantra_look(session, selector, mode): i64 {
+    var t = _yantra_t(session);
+    var elv[8];
+    var ck = _yantra_probe(t, selector, mode, &elv);
+    if (ck >= _YANTRA_CK_DEAD) { _yantra_wait_fail(ck); }
+    return ck;
 }
 
 # 1 when an element matches selector and is visible now (a non-empty box and
@@ -350,10 +484,10 @@ fn yantra_attr(session, selector, name): i64 {
 fn yantra_is_visible(session, selector): i64 {
     if (_yantra_args_ok(session, selector) == 0) { return 0; }
     _yantra_clear_err();
-    var t = _yantra_t(session);
-    var el = t.locate(selector);
-    if (el == 0) { return 0; }
-    if (t.check(el, _YANTRA_MODE_VISIBLE) == _YANTRA_CK_READY) { return 1; }
+    _yantra_span_enter("yantra.is_visible");
+    var ck = _yantra_look(session, selector, _YANTRA_MODE_VISIBLE);
+    _yantra_span_exit();
+    if (ck == _YANTRA_CK_READY) { return 1; }
     return 0;
 }
 
@@ -363,34 +497,51 @@ fn yantra_is_visible(session, selector): i64 {
 fn yantra_is_enabled(session, selector): i64 {
     if (_yantra_args_ok(session, selector) == 0) { return 0; }
     _yantra_clear_err();
-    var t = _yantra_t(session);
-    var el = t.locate(selector);
-    var ck = if (el == 0) { _YANTRA_CK_NONE } else { t.check(el, _YANTRA_MODE_ENABLED) };
-    if (ck == _YANTRA_CK_NONE) { _yantra_set_err(YANTRA_ERR_NO_ELEMENT, "no element matched selector"); return 0; }
+    _yantra_span_enter("yantra.is_enabled");
+    var ck = _yantra_look(session, selector, _YANTRA_MODE_ENABLED);
+    if (ck == _YANTRA_CK_NONE) { _yantra_wait_fail(_YANTRA_CK_NONE); }
+    _yantra_span_exit();
     if (ck == _YANTRA_CK_READY) { return 1; }
     return 0;
 }
 
-# Evaluate a JS expression in the page; string value as cstr (or 0).
+# Evaluate a JS expression in the page; its string value as a cstr (awaited
+# when it is a promise), or 0 — for a value that is not a string, which is no
+# error, as for a failed call. No wait.
 fn yantra_eval_str(session, js): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    if (js == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null script"); return 0; }
+    _yantra_clear_err();
+    _yantra_span_enter("yantra.eval_str");
     var t = _yantra_t(session);
-    return t.eval_str(js);
+    var r = t.eval_str(js);
+    _yantra_span_exit();
+    return r;
 }
 
-# Evaluate a JS expression in the page; boolean value (1/0).
+# Evaluate a JS expression in the page; its truth (1/0): the value, awaited
+# when it is a promise, counted by truthiness on every backend. No wait.
 fn yantra_eval_bool(session, js): i64 {
     if (session == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null session"); return 0; }
+    if (js == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null script"); return 0; }
+    _yantra_clear_err();
+    _yantra_span_enter("yantra.eval_bool");
     var t = _yantra_t(session);
-    return t.eval_bool(js);
+    var r = t.eval_bool(js);
+    _yantra_span_exit();
+    return r;
 }
 
 # Close the session and its underlying transport. Unregisters it from the
-# auto-teardown set. Safe on 0.
+# auto-teardown set. Safe on 0, and on a session already closed (1.2.1: a second
+# close closed the CDP socket's number again, which by then could be another
+# session's).
 fn yantra_close(session): i64 {
     if (session == 0) { return 0; }
+    _yantra_span_enter("yantra.close");
     _yantra_unregister(session);
     var t = _yantra_t(session);
     t.close();
+    _yantra_span_exit();
     return 0;
 }

@@ -76,7 +76,7 @@ Backend selection happens in `web.cyr` / `mobile.cyr`; every verb dispatches thr
 - **One Session struct per backend.** Browser and mobile sessions are different types but share the core primitives (Selector, Action, WaitCondition). Consumers switch backends by calling a different constructor, not by recompiling
 - **Auto-waiting is the default.** Every action has an implicit wait for element-actionable (Playwright-style), killing most flaky-test failure modes at the source. `yantra_click_now` is the opt-out for the rare case consumers want no-wait semantics
 - **No FFI.** All transports are first-party Cyrius — JSON, HTTP, WebSocket implemented in-tree or via sibling crates. The whole point is refusing the wgpu-shape "borrow the incumbent" pattern
-- **Auto-teardown on test exit.** Sessions register a `syscall(60)` hook so leaked browsers / emulator processes get closed when the test exits, pass or fail
+- **Auto-teardown on test exit.** Open sessions are kept in a registry, and a test exits through `yantra_exit(code)` (or calls `yantra_teardown_all()`) in place of `syscall(60, code)`, so leaked browsers / emulator processes get closed, pass or fail. There is no exit hook: a raw `syscall(60)` skips the teardown
 
 ## Development Process
 
@@ -132,7 +132,7 @@ Backend selection happens in `web.cyr` / `mobile.cyr`; every verb dispatches thr
 - No negative literals — write `(0 - N)`
 - Use `break` / `loop { }` for early exits, `var` declarations in the body included (verified on cyrius 6.7.18 for x86_64, aarch64 and PE; the old "`break` with `var` is unreliable" rule is retired). Don't emulate `break` with flags or `tries = LIMIT; continue;`
 - Public constants are `const` or `enum` members, never `var` (a consumer can't assign to them); a value tests must change stays a private `var`
-- Test exit pattern: `syscall(60, assert_summary())`
+- Test exit pattern: `syscall(60, assert_summary())`; a test that opens sessions exits through `yantra_exit(assert_summary())` so they are torn down
 - All struct fields are 8-byte slots unless explicitly packed
 
 ## CI / Release

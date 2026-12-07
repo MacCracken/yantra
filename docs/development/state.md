@@ -6,6 +6,34 @@
 
 ## Version
 
+**1.2.1** — 2026-12-06. Pin unchanged (cyrius 6.7.18). The P(-1) sweep
+([audit](../audit/2026-12-06-audit.md)): 94 findings; 74 fixed, 6 partly, 1 mitigated, 13
+deferred or won't-fix, each with its reason.
+- **Selectors work on every web backend:** CDP understood only CSS (`/xpath`, `text:`, `@id/`
+  never matched there). WebDriver's `text:` broke on quotes, and its `@id/` used a strategy
+  W3C lacks. iOS `text:` is a predicate.
+- **Fail fast, re-wait, report why:**
+  - a dead session or an invalid selector ends a wait at once (CONNECT / ACTION);
+  - an op that fails because the page changed waits again;
+  - open failures say CONNECT vs SESSION, with the driver's reason.
+- **CDP:**
+  - JS dialogs are dismissed;
+  - each session opens its own page;
+  - a failed navigation returns 0;
+  - typing works with React's value tracker and with contenteditable.
+- **WebDriver:**
+  - every call is bounded (timeouts), capped (16 MiB for source, scripts, text) and pinned;
+  - type replaces the value, attr is getAttribute and eval_bool counts truthiness, as on CDP.
+- **Memory:** each session's commands run in an arena reset per command. Heap left per CDP
+  click is 9.6 KB → 164 B; per WebDriver click 808 KB → 1.5 KB.
+- **CDP open:** `yantra_web_open("chromium")` takes ~24 ms. Through 1.2.0 it took 5.3 s,
+  because Chromium's DevTools HTTP server keeps the connection open after its reply.
+- **Review:** a one-round adversarial review of the diff raised 17 issues; 16 were confirmed and
+  fixed, 1 was refuted.
+- **E2E:** Chromium (CDP) 93/93 and chromedriver 78/78 locally (Chromium 158). On ecb: iOS
+  16/16 (iPhone 17 / iOS 26.5, headless) and Safari 78/78 (Safari 27.2). Firefox, WebKit and
+  Android in CI. See CHANGELOG.
+
 **1.2.0** — 2026-12-06. Pin unchanged (cyrius 6.7.18). The roadmap release.
 - **Auto-wait is actionability** (ADR 0003): click / tap wait for visible, stable, enabled and
   receives-events; type for visible, enabled, editable; a 5 s monotonic deadline. A wait that
@@ -324,17 +352,19 @@ backends stubbed pending transport-layer depth.
 
 | Platform | Protocol | Status |
 |----------|----------|--------|
-| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0); e2e 48/48 against headless Chromium 158 |
+| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0); e2e 93/93 against headless Chromium 158 (1.2.1) |
 | Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver |
 | WebKit (WebKitGTK) | W3C WebDriver | **LIVE (M2)** — `yantra_web_open("webkit")`, same WebDriver wire as Firefox |
-| Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 44/44 on ecb (Safari 27.2, 2026-12-06); gating `e2e-safari` CI job. Quit Safari before a local run: safaridriver must launch it ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
-| Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 44/44 against chromedriver 158 |
-| Android (native apps) | Appium → UiAutomator2 (on `sandhi_wd_*`/`sandhi_ap_*`) | **LIVE (M3)** — `yantra_mobile_open("android",…)`/`tap`/`type`/`close` + the element-state verbs; e2e in CI against an android-34 x86_64 emulator (1.2.0 grew it to 11 rows; 4/4 through 1.1.0) |
-| iOS (native apps) | Appium → XCUITest (on `sandhi_wd_*`/`sandhi_ap_*`) | **LIVE (M4)** — `yantra_mobile_open("ios",…)`/`tap`/`type`/`close` + the element-state verbs; e2e 11/11 against the iOS 26.5 simulator (ecb, 2026-12-06) |
+| Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 78/78 on ecb (Safari 27.2, 2026-12-06, 1.2.1); gating `e2e-safari` CI job. Quit Safari before a local run: safaridriver must launch it ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
+| Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 78/78 against chromedriver 158 (1.2.1) |
+| Android (native apps) | Appium → UiAutomator2 (W3C requests on sandhi's HTTP client) | **LIVE (M3)** — `yantra_mobile_open("android",…)`/`tap`/`type`/`close` + the element-state verbs; e2e in CI against an android-34 x86_64 emulator (1.2.0 grew it to 11 rows; 4/4 through 1.1.0) |
+| iOS (native apps) | Appium → XCUITest (W3C requests on sandhi's HTTP client) | **LIVE (M4)** — `yantra_mobile_open("ios",…)`/`tap`/`type`/`close` + the element-state verbs; e2e 16/16 against the iOS 26.5 simulator (ecb, 2026-12-06, 1.2.1) |
 
-> **HTTP-transport note (updated 0.4.1)**: the **M2 WebDriver and M3 Appium**
-> backends ride the stdlib **`sandhi`** RPC layer (`sandhi_wd_*` / `sandhi_ap_*`)
-> — sandhi 1.4.1 fixed the close-path drain that had forced a temporary in-tree
+> **HTTP-transport note (updated 1.2.1)**: the **M2 WebDriver and M3 Appium**
+> backends ride the stdlib **`sandhi`** HTTP client. Since 1.2.1 yantra builds the
+> W3C requests itself on `sandhi_http_*_opts_a`, for per-call budgets, caps and
+> pins (sandhi's `sandhi_wd_*` take no options; filed). Through 1.2.0 they rode
+> sandhi's RPC layer (`sandhi_wd_*` / `sandhi_ap_*`) — sandhi 1.4.1 fixed the close-path drain that had forced a temporary in-tree
 > client ([architecture 002](../architecture/002-webdriver-uses-own-http-client.md),
 > resolved). The **M1 CDP** backend keeps its own one-shot discovery GET
 > ([architecture 001](../architecture/001-chromium-devtools-requires-http11.md));
@@ -393,13 +423,21 @@ WebDriver), M3 (Android Appium), M4 (iOS XCUITest).
   Wrapped by the web/mobile `set_tls_pin_*` verbs (0.8.2), which switch the
   endpoint to HTTPS and register the pin via `sandhi_rpc_set_default_tls_policy`
   on the connect path. **Live (M8); tested in `tests/m8.tcyr`.**
-- `src/protocol/cdp.cyr` — Chrome DevTools Protocol over `ws.cyr`: discovery
-  GET, command build/escape, response matching, eval/navigate/connect/close.
-  **Live (M1).**
-- `src/protocol/webdriver.cyr` — W3C WebDriver backend, a **thin adapter over
-  `sandhi_wd_*`** (sandhi owns the HTTP transport); reads every response value
-  with bayan (1.2.0); the selector → locator dialect; the web / mobile
-  actionability check. **Live (M2).**
+- `src/protocol/cdp.cyr` — Chrome DevTools Protocol over `ws.cyr`.
+  **Live (M1).** It holds:
+  - discovery (HTTP/1.1; a page target per session);
+  - command build and escape, in a per-session arena;
+  - the reply pump (events skipped unparsed, JS dialogs answered);
+  - eval / navigate / check and the element ops;
+  - the shared string builders, the web selector → XPath translation and the
+    shared page check.
+- `src/protocol/webdriver.cyr` — the W3C WebDriver backend, which builds its own
+  requests on `sandhi_http_*_opts_a` (1.2.1; it used `sandhi_wd_*`, which take no
+  options). Every call carries a budget, a reply cap and the endpoint's TLS pin,
+  in a per-session arena. Replies are read with bayan, failures classified
+  (no element / dead / bad selector), and the file also holds the selector →
+  locator dialect per platform and the web / mobile actionability check.
+  **Live (M2).**
 - `src/protocol/transport.cyr` — **1.2.0**: the `Transport` trait, `YantraSession`
   (48 bytes), and the CDP / WebDriver impls (ADR 0004). One module only because
   cyrius 6.7.18's per-module lint refuses a cross-module `impl` (roadmap "Repair
@@ -410,8 +448,9 @@ WebDriver), M3 (Android Appium), M4 (iOS XCUITest).
   session's `dyn Transport`, with the actionability auto-wait loop (5 s
   deadline). **Live.**
 - `src/mobile.cyr` — mobile public API (`yantra_mobile_open` / `tap` /
-  `tap_now` / `mobile_source`; `type`/`close`/`eval_*` inherited from web.cyr).
-  Appium via `sandhi_wd_*`/`sandhi_ap_*`. **Live (M3 + M4); e2e 4/4 on both
+  `tap_now` / `mobile_source`; `type`/`close`/`eval_*` inherited from web.cyr), the
+  Appium endpoint config, and the session-generic teardown (`yantra_teardown_all`
+  / `yantra_exit`). Appium through webdriver.cyr. **Live (M3 + M4); e2e in CI on
   Android and iOS.**
 
 The `[lib] modules` bundle order is
@@ -422,13 +461,14 @@ before the src modules, for `security.cyr`).
 
 ## Tests & benchmarks
 
-- `tests/yantra.tcyr` — unit suite (`cyrius test`). Smoke-level today (2 passing).
+- `tests/yantra.tcyr` — `yantra_version()` against `VERSION` (5/5, 1.2.1).
 - `tests/yantra.bcyr` — micro-benchmark harness (`cyrius bench`), real now:
   measures the session-primitive decode paths (~5 ns each).
-- `tests/yantra.fcyr` — fuzz harness (`cyrius fuzz`), stub.
+- `tests/yantra.fcyr` — fuzz harness (`cyrius fuzz`, a CI step since 1.2.1): the JSON
+  escaper on 20,000 seeded inputs (size bound, no raw control byte, round-trips).
 - `tests/m5.tcyr` — M5 resilience suite (**14/14**): structured errors,
   null-guards, session registry + teardown, tracing toggle. Offline / CI-safe.
-- `tests/m8.tcyr` — M8 security suite (**21/21**): CDP JSON escaper (F-1 —
+- `tests/m8.tcyr` — M8 security suite (**26/26**; 1.2.1 adds the pin-format rows): CDP JSON escaper (F-1 —
   named short escapes, `\u00XX` control-byte fallback, UTF-8 passthrough) +
   sigil-verified cert-pin gate (F-2 — Ed25519 sign→verify→tamper-reject,
   null-guards). Offline / CI-safe.
@@ -439,56 +479,87 @@ before the src modules, for `security.cyr`).
   back with getsockopt, no alloc.
 - `tests/open_retry_backoff.tcyr` (**3/3**, 1.0.9) — a negative open backoff returns (Linux,
   forked child with a 5 s bound) and `_yantra_sleep_ms(200)` blocks ≥ 150 ms on every target.
-- `tests/cdp_close_once.tcyr` (**5/5**, 1.0.9) — `cdp_close` closes the CDP socket once.
-- `tests/actionability.tcyr` (**60/60**, 1.2.0) — the auto-wait loop and every
-  element verb against a scripted fake `Transport` (offline): ready on the third
-  check, NO_ELEMENT vs NOT_ACTIONABLE with the reason, the deadline is time (a
-  60 ms check against a 300 ms budget stops near 300 ms), `_now` and `is_*` never
-  wait, each verb's check mode, the builders' escaping. Three mutations, each
-  failing the rows it names (see its header).
+- `tests/cdp_close_once.tcyr` (**8/8**, 1.0.9) — `cdp_close` closes the CDP socket once,
+  and (1.2.1) a second close closes nothing.
+- `tests/actionability.tcyr` (**165/165**; 60 in 1.2.0) — the auto-wait loop and
+  every element verb against a scripted fake `Transport` (offline):
+  - ready on the third check;
+  - NO_ELEMENT vs NOT_ACTIONABLE, with the reason;
+  - the deadline is time;
+  - `_now` and `is_*` never wait;
+  - each verb's check mode;
+  - (1.2.1) the re-wait after a changed page, fatal answers stopping the wait, the
+    kept reason, the registry past 64 sessions, the null guards, the page check's
+    numbers;
+  - the selector translation for web, Android and iOS, and the builders' escaping.
+
+  Its mutations are listed in its header.
+- `tests/protocol.tcyr` (**92/92**, 1.2.1) — the protocol layer, offline:
+  - CDP: the escaped-size pass, raw reply ids, dialog events, discovery parsing;
+  - JS wrapping for eval;
+  - WebDriver: reply decoding and failure classification on sandhi's own
+    response struct, the open-failure mapping, URL bounds, percent-encoding, the
+    setters' copies.
+
+  Mutation-checked.
 - `scripts/ci/no-undefined-fns.sh` (1.0.10) — CI builds every `tests/` and `programs/` file
-  (19, a floor) and fails on an `undefined function` warning. A test that includes
+  (23, a floor) and, since 1.2.1, the 3 `examples/` against `dist/yantra.cyr`, and fails on
+  an `undefined function` warning. A test that includes
   `src/web.cyr` / `src/mobile.cyr` includes `src/security.cyr` ahead of them, in the
   `[lib] modules` order.
-- `tests/e2e/chromium-smoke.tcyr` — M1 acceptance E2E. **Passing (48/48)**
+- `tests/e2e/chromium-smoke.tcyr` — M1 acceptance E2E. **Passing (93/93**; 48 in 1.2.0;
+  1.2.1 adds a refused URL, two sessions on two pages, and a closed session)
   against live headless Chromium 158: open → navigate → url → type (value
   round-trips) → click (checkbox toggles) → click_now → close, all over CDP
   with auto-waiting, then the shared 1.2.0 cases. Runs in the CI
   `E2E (Chromium / CDP)` job.
-- `tests/e2e/web-cases.cyr` (1.2.0) — the cases every web smoke runs: a button
-  shown after 200 ms, an input enabled after 200 ms, a button animating for
-  400 ms, a button under an overlay removed after 200 ms (each records what was
-  true when its event landed), a never-visible button (NOT_ACTIONABLE "hidden"
-  at ~5 s), the four element-state verbs, decoded `eval_str`. With every check
-  forced to READY (1.1.0's wait) the CDP smoke fails 16 rows and chromedriver 14.
-- `tests/e2e/webdriver-smoke.tcyr` — M2 acceptance E2E. **Passing (44/44**, with
-  the shared cases; 9/9 through 1.1.0) against live chromedriver via
+- `tests/e2e/web-cases.cyr` (1.2.0) — the cases every web smoke runs, each recording
+  what was true when its event landed:
+  - a button shown after 600 ms (200 ms through 1.2.0, which a slow driver's first
+    check could miss);
+  - an input enabled after 600 ms;
+  - a button animating for 400 ms;
+  - a button under an overlay removed after 600 ms;
+  - a never-visible button (NOT_ACTIONABLE "hidden" at ~5 s);
+  - the four element-state verbs and decoded `eval_str`;
+  - 1.2.1: the `/xpath`, `text:` and `@id/` selectors with quotes; replace-on-type
+    (pre-filled, a React-style tracked field, contenteditable); attr
+    `href` / `disabled`; eval truthiness, promises and a trailing `;`; an invalid
+    selector failing at once; the CDP dialog; the after-close checks.
+
+  With every check forced to READY (1.1.0's wait) the CDP smoke fails 16 rows and
+  chromedriver 14.
+- `tests/e2e/webdriver-smoke.tcyr` — M2 acceptance E2E. **Passing (78/78**, with
+  the shared cases; 44 in 1.2.0, 9 through 1.1.0) against live chromedriver via
   `yantra_web_open("chrome")`: open → navigate → url → type → click → eval →
   close over the W3C WebDriver wire, then the shared 1.2.0 cases. CI job
   `E2E (WebDriver / chromedriver)`.
 - `tests/e2e/safari-smoke.tcyr` (1.2.0) — the same flow and shared cases through
-  `yantra_web_open("safari")` (safaridriver, port 4445). **Passing (44/44)** on ecb
-  (Safari 27.2); CI job `E2E (Safari / safaridriver)` on macos-latest.
+  `yantra_web_open("safari")` (safaridriver, port 4445). **78/78** on ecb (Safari 27.2;
+  1.2.1, 44 in 1.2.0). CI job
+  `E2E (Safari / safaridriver)` on macos-latest.
 - `tests/e2e/firefox-smoke.tcyr` / `webkit-smoke.tcyr` — M6 web e2e for the
   remaining WebDriver targets. Same flow as the chromedriver smoke via
   `yantra_web_open("firefox")` (geckodriver, headless cap) / `("webkit")`
   (WebKitWebDriver under Xvfb). CI jobs `E2E (Firefox …)` and `E2E (WebKit …)`
   both gate (the WebKit omit-`browserName` caps fix held green — architecture 004).
-- `tests/e2e/android-appium-smoke.tcyr` — M3 acceptance E2E. **Passing (4/4)**
+- `tests/e2e/android-appium-smoke.tcyr` — M3 acceptance E2E. **Passing in CI**
   against a live android-34 / google_apis x86_64 emulator (Appium 3.x +
   uiautomator2): open `com.android.settings` → page source (UiAutomator2 XML) →
   tap first clickable element → close. CI job `E2E (Android …)` via
   `reactivecircus/android-emulator-runner` (KVM).
-- `tests/e2e/ios-appium-smoke.tcyr` — M4 acceptance E2E. **4/4** both locally
-  (iOS 26.5 sim on `ecb`) and on the **hosted `macos-latest` runner** — open
-  Settings → source → tap cell → close. The CI job (gating) runs a runner-matched
+- `tests/e2e/ios-appium-smoke.tcyr` — M4 acceptance E2E. **16/16** (1.2.1; 11 in 1.2.0). Live locally
+  (iOS 26.5 sim on `ecb`) and on the **hosted `macos-latest` runner**: open
+  Settings → source → element state → (1.2.1) `text:` and `~` → tap cell → close
+  → a closed session fails at once. The CI job (gating) runs a runner-matched
   copy: it generation-matches the runner's active Xcode to a same-generation iOS
   sim (now Xcode 26.x / iOS 26.x — the runner image dropped the 18.x/16.4 pair the
   job used through 1.0.1), prebuilds WDA, and injects
   `set_ios_udid`/`set_ios_headless`/`set_no_reset`/`set_ios_prebuilt_wda` (the
   committed file targets the maintainer's local sim). See architecture 005.
-- `programs/benchmarks.cyr` — incumbent-parity benchmark program (yantra vs
-  Playwright/Appium). Scaffold + planned matrix; runs primitive benches today.
+- `programs/benchmarks.cyr` — incumbent-parity benchmark program. CDP by default; a WebDriver
+  browser as its argument (`chrome`, `firefox`, `webkit`, `safari`; 1.2.1). Each row also
+  prints the heap the operation left behind.
 - `scripts/bench-history.sh` → `bench-history.csv` — AGNOS bench-history
   convention: one normalized (ns) row per benchmark per run, keyed by UTC
   timestamp + git short-sha. Run in CI; CSV uploaded as an artifact.
@@ -514,14 +585,36 @@ Re-measured 2026-12-06 for 1.2.0 on one box, headless Chromium 158, identical
 | `type` | ~0.64 ms | ~3.1 ms | yantra ~5× |
 | **flow** (navigate+click+assert) | **~49.8 ms** | **~67.3 ms** | yantra ~1.35× |
 
+**1.2.1:** the yantra times are unchanged (click 33.3 ms, flow 49.7 ms, navigate 23.9 ms). The
+heap an operation leaves behind fell, because each session's commands now run in an arena
+reset per command:
+
+| Heap left per op | 1.2.0 | 1.2.1 |
+|---|---:|---:|
+| CDP click (actionable) | 9,652 B | 164 B |
+| CDP type | 10,248 B | 151 B |
+| CDP flow | 21,880 B | 1,524 B |
+| WebDriver (chromedriver) navigate | 532,112 B | 464 B |
+| WebDriver click (actionable) | 808,388 B | 1,504 B |
+| WebDriver flow | 1,607,144 B | 2,400 B |
+
+Over chromedriver (`programs/benchmarks.cyr chrome`, 1.2.1):
+- navigate ~25.5 ms, eval ~2.4 ms, click_now ~33.6 ms;
+- click ~63.6 ms;
+- type ~22.2 ms (18.4 ms in 1.2.0, which appended rather than replacing; emptying the field
+  costs one execute);
+- flow ~101 ms.
+
+The stability check stays at two frames: a cheaper check cannot see timer-driven movement
+(ADR 0003, 1.2.1 amendment).
+
 **Honest read:** through 1.1.0 this table showed the flow at ~21 ms vs ~67 ms
 (~3×), but yantra's click then waited only for the element to *exist*. Its
 ~0.3 ms click skipped exactly the work that makes Playwright's cost ~33 ms. With
 the same checks on both sides, the click is at parity. What remains of yantra's
 lead is the client: eval ~2.7× and type ~5× (CDP spoken directly, no framework
-in the middle), and the flow ~1.35×. A cheaper stability check (skip the frames
-when nothing on the page is animating) is a 1.2.1 optimization candidate, not
-done here. The Playwright column is reproduced, never fabricated.
+in the middle), and the flow ~1.35×. The Playwright column is reproduced, never
+fabricated.
 
 ## Benchmarks — mobile parity (yantra vs Appium-Python)
 
@@ -594,10 +687,15 @@ _None yet. yantra is a library for downstream `.tcyr` tests. Expected first cons
 The forward plan lives in [roadmap.md](roadmap.md); the M0–M8 milestone history
 and every release since are in [CHANGELOG.md](../../CHANGELOG.md). 1.2.0 shipped
 the three 1.x roadmap items (actionability, the Safari e2e, the element-state
-verbs) and the cyrius 6.7.x adoption list. Next:
+verbs) and the cyrius 6.7.x adoption list; 1.2.1 the P(-1) sweep. Next:
 
-1. **1.2.1 — the P(-1) sweep**: deep audit, hardening, refactor, optimization and
-   repairs (roadmap § 1.2.1 lists what 1.2.0 noted for it).
+1. **Decisions the audit left for a minor:**
+   - trusted CDP input (`Input.dispatchMouseEvent`);
+   - refusing a plaintext remote endpoint (A34);
+   - a pin descriptor bound to a host and an expiry (A64).
+2. **Repairs after cyrius fixes:** the roadmap section lists them. 1.2.1 adds:
+   - the CDP read timeout (lib/ws.cyr);
+   - per-call options for sandhi's RPC layer (a bounded DELETE, a pool).
 2. **Repair after cyrius fixes** — move each `impl Transport` back beside its
    protocol, and return the dyn field directly, once cyrius fixes the two issues
    1.2.0 filed.

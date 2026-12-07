@@ -6,6 +6,11 @@
 > HTTP client. The history below is kept for the record. M3 (Appium) rides the
 > same sandhi layer (`sandhi_wd_*` + `sandhi_ap_*`). The CDP backend still uses
 > its own one-shot discovery GET (architecture 001) — unrelated and unaffected.
+>
+> **1.2.1:** the backend still rides sandhi's HTTP client, but builds the W3C
+> requests itself on `sandhi_http_*_opts_a`, because the `sandhi_wd_*` verbs take
+> no options (no timeout, a 256 KiB cap). See
+> [007](007-sandhi-webdriver-verbs-take-no-options.md).
 
 ---
 

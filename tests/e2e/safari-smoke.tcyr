@@ -64,6 +64,7 @@ fn main() {
     e2e_web_cases(s, 0);
 
     yantra_close(s);
+    e2e_after_close(s);
     return assert_summary();
 }
 

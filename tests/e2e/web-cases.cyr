@@ -3,16 +3,23 @@
 # WebDriver). Included after the yantra modules; not a test on its own.
 #
 # Each case builds its page through yantra_eval_bool (no data: URL encoding),
-# makes the element unready, schedules the change 200 ms out, and checks that
+# makes the element unready, schedules the change 600 ms out, and checks that
 # the verb waited for it:
-#   - a button shown after 200 ms is clicked (visible);
-#   - an input enabled after 200 ms is typed into (enabled);
+#   - a button shown after 600 ms is clicked (visible);
+#   - an input enabled after 600 ms is typed into (enabled);
 #   - a button animating for 400 ms is clicked after it stops (stable);
-#   - a button under an overlay removed after 200 ms is clicked (receives events);
+#   - a button under an overlay removed after 600 ms is clicked (receives events);
 #   - a never-visible button fails with NOT_ACTIONABLE ("hidden") after ~5 s;
 #   - over CDP, click_now on that button still dispatches (the opt-out);
 #   - text / attr / is_visible / is_enabled read state, and eval_str returns
-#     decoded strings over both transports (1.1.0 returned WebDriver's raw token).
+#     decoded strings over both transports (1.1.0 returned WebDriver's raw token);
+#   - "/…", "text:…" and "@id/…" selectors find the same element on both
+#     transports, quotes included (through 1.2.0 none of them matched over CDP);
+#   - 1.2.1: type replaces a field's value on every backend (including one with
+#     a framework-style value tracker, and a contenteditable); attr reads
+#     getAttribute everywhere; eval_bool counts truthiness and awaits promises;
+#     eval_* survive a trailing `;` or comment; an invalid selector fails at
+#     once; over CDP a JS dialog is dismissed and a refused URL fails navigate.
 #
 # The include list is the smokes' own. Includes are include-once by spelling, so
 # inside a smoke these are skipped, and scripts/ci/no-undefined-fns.sh (which
@@ -44,20 +51,33 @@ include "src/mobile.cyr"
 # over CDP a JS click lands on a display:none button and a value lands in a
 # disabled input, so "it got the click" alone would pass with no waiting.
 fn _e2e_build_page(s): i64 {
-    var b = alloc(2048);
+    var b = alloc(4096);
     var o = _cdp_b_cstr(b, 0, "(function(){document.body.innerHTML=");
     o = _cdp_b_cstr(b, o, "'<button id=late style=\"display:none\">late</button><input id=off disabled>'+");
     o = _cdp_b_cstr(b, o, "'<button id=never style=\"visibility:hidden\">never</button><input id=dis disabled>'+");
     o = _cdp_b_cstr(b, o, "'<a id=lnk href=\"/x\" title=\"hello\">Link text</a><p id=two>x<br>y</p>'+");
+    o = _cdp_b_cstr(b, o, "'<span id=q1>it\\'s here</span> <span id=q2>say \"it\\'s\" now</span>'+");
+    o = _cdp_b_cstr(b, o, "'<input id=pre value=bob><input id=rx><div id=ce contenteditable>old</div>'+");
+    o = _cdp_b_cstr(b, o, "'<button id=ask>ask</button><div contenteditable><input id=inner></div>'+");
+    o = _cdp_b_cstr(b, o, "'<button id=far style=\"position:absolute;left:0;top:3000px\">far</button>'+");
     o = _cdp_b_cstr(b, o, "'<button id=mover style=\"position:absolute;left:0;top:300px\">mover</button>'+");
     o = _cdp_b_cstr(b, o, "'<button id=under style=\"position:absolute;left:0;top:400px\">under</button>'+");
     o = _cdp_b_cstr(b, o, "'<div id=cover style=\"position:absolute;left:0;top:390px;width:400px;height:60px\"></div>';");
-    o = _cdp_b_cstr(b, o, "window.clicked='';['late','mover','under','never'].forEach(function(id){");
+    o = _cdp_b_cstr(b, o, "window.clicked='';['late','mover','under','never','far'].forEach(function(id){");
     o = _cdp_b_cstr(b, o, "document.getElementById(id).onclick=function(){window.clicked+=id+',';");
     o = _cdp_b_cstr(b, o, "if(id=='late')window.lateShown=this.style.display!='none';");
     o = _cdp_b_cstr(b, o, "if(id=='mover')window.moverAnims=this.getAnimations().length;");
     o = _cdp_b_cstr(b, o, "if(id=='under')window.coverGone=!document.getElementById('cover');};});");
     o = _cdp_b_cstr(b, o, "document.getElementById('off').oninput=function(){window.offWasDisabled=this.disabled;};");
+    # #rx tracks its value the way React does: an own `value` setter records each
+    # assignment, and an input event counts only if the value differs from it.
+    o = _cdp_b_cstr(b, o, "var rx=document.getElementById('rx'),pd=Object.getOwnPropertyDescriptor(");
+    o = _cdp_b_cstr(b, o, "HTMLInputElement.prototype,'value'),last='';window.rxChanged=false;");
+    o = _cdp_b_cstr(b, o, "Object.defineProperty(rx,'value',{get:function(){return pd.get.call(this);},");
+    o = _cdp_b_cstr(b, o, "set:function(v){last=v;pd.set.call(this,v);}});");
+    o = _cdp_b_cstr(b, o, "rx.addEventListener('input',function(){");
+    o = _cdp_b_cstr(b, o, "if(rx.value!==last)window.rxChanged=true;});");
+    o = _cdp_b_cstr(b, o, "document.getElementById('ask').onclick=function(){window.answer=confirm('sure?');};");
     o = _cdp_b_cstr(b, o, "return true;})()");
     store8(b + o, 0);
     return yantra_eval_bool(s, b);
@@ -77,16 +97,19 @@ fn e2e_web_cases(s, is_cdp): i64 {
     assert(yantra_navigate(s, "data:text/html,<body></body>") == 1, "cases: navigate to a blank page");
     assert(_e2e_build_page(s) == 1, "cases: build the page");
 
-    # visible: shown after 200 ms
+    # visible: shown after 600 ms (1.2.1: 200 ms, which a slow driver's first
     assert(yantra_is_visible(s, "#late") == 0, "late button starts hidden");
-    yantra_eval_bool(s, "(setTimeout(function(){document.getElementById('late').style.display=''},200),true)");
+    # check could miss, passing the row without any waiting)
+    yantra_eval_bool(s, "(setTimeout(function(){document.getElementById('late').style.display=''},600),true)");
     assert(yantra_click(s, "#late") == 1, "click waits for a button to be shown");
     assert(_e2e_clicked(s, "late") == 1, "the shown button got the click");
     assert(yantra_eval_bool(s, "window.lateShown===true") == 1, "the button was shown when the click landed");
+    assert(yantra_click_now(s, "#late") == 1, "click_now on a shown button (every backend)");
+    assert(yantra_eval_bool(s, "window.clicked.split('late,').length===3") == 1, "click_now's click landed");
 
-    # enabled: enabled after 200 ms
+    # enabled: enabled after 600 ms
     assert(yantra_is_enabled(s, "#off") == 0, "off input starts disabled");
-    yantra_eval_bool(s, "(setTimeout(function(){document.getElementById('off').disabled=false},200),true)");
+    yantra_eval_bool(s, "(setTimeout(function(){document.getElementById('off').disabled=false},600),true)");
     assert(yantra_type(s, "#off", "hi") == 1, "type waits for an input to be enabled");
     assert_streq(yantra_eval_str(s, "document.getElementById('off').value"), "hi", "the enabled input got the text");
     assert(yantra_eval_bool(s, "window.offWasDisabled===false") == 1, "the input was enabled when the text arrived");
@@ -97,8 +120,8 @@ fn e2e_web_cases(s, is_cdp): i64 {
     assert(yantra_click(s, "#mover") == 1, "click waits for a moving button to stop");
     assert(yantra_eval_bool(s, "window.moverAnims===0") == 1, "the mover was clicked after its animation");
 
-    # receives events: an overlay removed after 200 ms
-    yantra_eval_bool(s, "(setTimeout(function(){document.getElementById('cover').remove()},200),true)");
+    # receives events: an overlay removed after 600 ms
+    yantra_eval_bool(s, "(setTimeout(function(){document.getElementById('cover').remove()},600),true)");
     assert(yantra_click(s, "#under") == 1, "click waits for an overlay to go");
     assert(yantra_eval_bool(s, "window.coverGone===true") == 1, "the covered button was clicked after the overlay went");
 
@@ -131,8 +154,76 @@ fn e2e_web_cases(s, is_cdp): i64 {
     assert(yantra_is_enabled(s, "#nothing") == 0, "is_enabled of nothing is 0");
     assert_eq(yantra_last_error(), YANTRA_ERR_NO_ELEMENT, "is_enabled of nothing: NO_ELEMENT");
 
+    # selectors: XPath, text: and @id/ find the same element over CDP and WebDriver
+    assert_streq(yantra_text(s, "//p[@id='two']"), "x\ny", "an XPath selector");
+    assert_streq(yantra_text(s, "text:Link"), "Link text", "a text: selector");
+    assert(yantra_is_visible(s, "text:Link") == 1, "is_visible through a text: selector");
+    assert_streq(yantra_attr(s, "@id/lnk", "title"), "hello", "an @id/ selector");
+    assert_streq(yantra_text(s, "text:it's"), "it's here", "a text: selector with an apostrophe");
+    assert_streq(yantra_text(s, "text:\"it's\""), "say \"it's\" now", "a text: selector with both quotes");
+    assert(yantra_is_visible(s, "text:no such words") == 0, "a text: selector that matches nothing");
+
+    # type replaces the value, everywhere (1.2.1: WebDriver appended)
+    assert(yantra_type(s, "#pre", "alice") == 1, "type into a pre-filled field");
+    assert_streq(yantra_eval_str(s, "document.getElementById('pre').value"), "alice", "type replaced the value");
+    assert(yantra_type(s, "#rx", "hey") == 1, "type into a field with a value tracker");
+    assert(yantra_eval_bool(s, "window.rxChanged") == 1, "the tracker saw the change (React's onChange would run)");
+    assert(yantra_type(s, "#ce", "new") == 1, "type into a contenteditable");
+    assert_streq(yantra_eval_str(s, "document.getElementById('ce').textContent"), "new",
+        "the contenteditable holds the typed text");
+
+    # attr is getAttribute on every backend (1.2.1: W3C gave the absolute href and "true")
+    assert_streq(yantra_attr(s, "#lnk", "href"), "/x", "attr href is the attribute, not the resolved URL");
+    assert_streq(yantra_attr(s, "#dis", "disabled"), "", "a boolean attribute reads as written");
+
+    # eval: truthiness, promises, a trailing ; or comment
+    assert(yantra_eval_bool(s, "document.querySelectorAll('button').length") == 1, "a count of buttons is true");
+    assert(yantra_eval_bool(s, "Promise.resolve(0)") == 0, "a promise of 0 is false");
+    assert(yantra_eval_bool(s, "Promise.resolve('x')") == 1, "a promise of 'x' is true");
+    assert_streq(yantra_eval_str(s, "'semi';"), "semi", "eval_str takes a trailing ;");
+    assert_streq(yantra_eval_str(s, "'note' // a comment"), "note", "eval_str takes a trailing comment");
+
+    # an invalid selector fails at once with its own error (1.2.1: 5 s, NO_ELEMENT)
+    var t1 = clock_now_ms();
+    assert(yantra_click(s, "div[") == 0, "click on an invalid selector fails");
+    assert(clock_now_ms() - t1 < 2000, "an invalid selector fails at once");
+    assert_eq(yantra_last_error(), YANTRA_ERR_ACTION, "an invalid selector: ACTION");
+    assert_streq(yantra_last_error_str(), "invalid selector", "an invalid selector: the message says so");
+
+    if (is_cdp == 1) {
+        # a JS dialog is dismissed, as WebDriver's default does (1.2.1: the session died)
+        var t2 = clock_now_ms();
+        assert(yantra_click(s, "#ask") == 1, "a click that opens confirm() returns");
+        assert(clock_now_ms() - t2 < 3000, "the confirm() was answered at once");
+        assert(yantra_eval_bool(s, "window.answer===false") == 1, "the confirm() was dismissed");
+    }
+
+    # 1.2.1: a button far below the fold, on a page with no doctype (quirks mode,
+    # where the root's client size is the whole document's), is scrolled to and
+    # clicked; a form control inside a contenteditable is typed into as a form
+    # control.
+    assert(yantra_click(s, "#far") == 1, "click a button below the fold (quirks mode)");
+    assert(_e2e_clicked(s, "far") == 1, "the button below the fold got the click");
+    assert(yantra_type(s, "#inner", "in") == 1, "type into an input inside a contenteditable");
+    assert_streq(yantra_eval_str(s, "document.getElementById('inner').value"), "in", "the inner input holds the text");
+    if (is_cdp == 1) {
+        assert(yantra_eval_bool(s, "var q = 2; q > 1") == 1, "eval_bool takes a statement list over CDP, as in 1.2.0");
+    }
+
     # decoded strings over both transports
     assert_streq(yantra_eval_str(s, "'a\"b\\nc'"), "a\"b\nc", "eval_str decodes quotes and newlines");
     assert(yantra_eval_str(s, "null") == 0, "eval_str of null is 0");
+    return 0;
+}
+
+# After yantra_close(s): the closed session fails at once with CONNECT, and a
+# second close is a no-op (1.2.1: a verb on a closed session waited out the
+# deadline; over CDP a second close closed the socket's number again).
+fn e2e_after_close(s): i64 {
+    var t0 = clock_now_ms();
+    assert(yantra_click(s, "#late") == 0, "click on a closed session fails");
+    assert(clock_now_ms() - t0 < 1000, "a closed session fails at once");
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "a closed session: CONNECT");
+    assert_eq(yantra_close(s), 0, "a second close is a no-op");
     return 0;
 }

@@ -43,13 +43,13 @@ opts = XCUITestOptions()
 opts.platform_name = "iOS"
 opts.bundle_id = "com.apple.Preferences"
 opts.device_name = "iPhone 17"
-opts.platform_version = "18.6"
+opts.platform_version = "26.5"
 driver = webdriver.Remote("http://127.0.0.1:4723", options=opts)
 ```
 
 ```cyrius
 # yantra (iOS) — XCUITest
-yantra_mobile_set_ios_device("iPhone 17", "18.6");
+yantra_mobile_set_ios_device("iPhone 17", "26.5");
 var m = yantra_mobile_open("ios", "com.apple.Preferences");
 ```
 
@@ -79,8 +79,8 @@ are built for you; you only call setters for the per-run knobs above.
 |-------------|-----------------|
 | `AppiumBy.ID` / resource-id | `@id/<resource-id>` |
 | `AppiumBy.ACCESSIBILITY_ID` | `~<label>` |
-| `AppiumBy.XPATH` | `/<xpath>` |
-| `AppiumBy.ANDROID_UIAUTOMATOR` (text) | `text:<value>` |
+| `AppiumBy.XPATH` | the XPath itself, e.g. `//android.widget.Button` (a selector that starts with `/` is XPath, the `/` included) |
+| `AppiumBy.ANDROID_UIAUTOMATOR` (text) | `text:<value>` — exact text (Android `UiSelector().text`; iOS: label, name or value equals `<value>`) |
 
 ```python
 driver.find_element(AppiumBy.ACCESSIBILITY_ID, "Add").click()
@@ -96,17 +96,17 @@ yantra_tap(m, "~Add");
 |--------|--------|
 | `el.click()` | `yantra_tap(m, sel)` |
 | tap without waiting | `yantra_tap_now(m, sel)` |
-| `el.send_keys(text)` | `yantra_type(m, sel, text)` |
+| `el.clear(); el.send_keys(text)` | `yantra_type(m, sel, text)` (it clears the field first) |
 | `el.text` | `yantra_text(m, sel)` |
 | `el.get_attribute(name)` | `yantra_attr(m, sel, name)` |
 | `el.is_displayed()` | `yantra_is_visible(m, sel)` (no wait) |
 | `el.is_enabled()` | `yantra_is_enabled(m, sel)` (no wait) |
 | `driver.page_source` | `yantra_mobile_source(m)` |
+| `driver.quit()` | `yantra_close(m)` |
 
 `yantra_tap` and `yantra_type` wait (up to 5 s) for the element to be displayed
 and enabled before acting, which is what an explicit `WebDriverWait` would do in
 Appium-Python.
-| `driver.quit()` | `yantra_close(m)` |
 
 ## A full test, side by side
 
@@ -116,7 +116,7 @@ def test_open_settings():
     driver = webdriver.Remote("http://127.0.0.1:4723", options=android_opts)
     src = driver.page_source
     assert "android" in src
-    driver.find_element(AppiumBy.XPATH, "//android.widget.TextView[1]").click()
+    driver.find_element(AppiumBy.XPATH, "//android.widget.TextView").click()
     driver.quit()
 ```
 
@@ -127,7 +127,7 @@ include "lib/yantra.cyr"
 fn test_open_settings() {
     var m = yantra_mobile_open("android", "com.android.settings");
     assert_neq(yantra_mobile_source(m), 0, "got page source");
-    yantra_tap(m, "/(//android.widget.TextView)[1]");
+    assert_eq(yantra_tap(m, "//android.widget.TextView"), 1, "tap first TextView");
     yantra_close(m);
     return assert_summary();
 }

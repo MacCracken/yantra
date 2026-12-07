@@ -23,8 +23,9 @@ fn test_open_settings() {
     assert_neq(yantra_mobile_source(m), 0, "got page source");
 
     # Tap the first TextView. Selector prefixes: @id/ (resource-id), ~ (content-desc),
-    # / (xpath), text: (uiautomator text), else id.
-    yantra_tap(m, "/(//android.widget.TextView)[1]");
+    # / (xpath: the whole string, leading / included), text: (exact text), else
+    # resource-id.
+    assert_eq(yantra_tap(m, "//android.widget.TextView"), 1, "tap first TextView");
 
     yantra_close(m);
     return assert_summary();

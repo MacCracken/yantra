@@ -26,11 +26,12 @@ jobs:
 
       # `src/*.cyr` did not match src/protocol/, so the CDP and WebDriver
       # backends were never linted or format-checked. find (not a glob) so any
-      # future subdirectory under src/ is covered the day it lands.
+      # future subdirectory under src/ is covered the day it lands. --strict
+      # because plain `cyrius lint` prints its warnings and still exits 0.
       - name: Lint
         run: |
           for f in $(find src programs -name '*.cyr' | sort); do
-            cyrius lint "$f"
+            cyrius lint --strict "$f"
           done
 
       - name: Format check
@@ -45,18 +46,25 @@ jobs:
           cyrius build programs/smoke.cyr build/yantra-smoke
 
       - name: Test
+        # Every unit test, by glob, so a new tests/*.tcyr runs the day it lands
+        # (the list this replaced had to be kept by hand). tests/e2e/ needs live
+        # targets and has its own jobs; tests/yantra_raw_include.tcyr includes
+        # dist/yantra.cyr, so it runs in its own step after distlib. Every test
+        # runs, and the step fails if any failed.
         run: |
-          cyrius test tests/yantra.tcyr
-          cyrius test tests/m5.tcyr
-          cyrius test tests/m8.tcyr
-          cyrius test tests/cdp_http_short_send.tcyr
-          cyrius test tests/cdp_nodelay.tcyr
-          cyrius test tests/open_retry_backoff.tcyr
-          cyrius test tests/cdp_close_once.tcyr
-          cyrius test tests/actionability.tcyr
+          rc=0
+          for f in tests/*.tcyr; do
+            case "$f" in tests/yantra_raw_include.tcyr) continue ;; esac
+            cyrius test "$f" || { echo "FAIL $f"; rc=1; }
+          done
+          exit "$rc"
 
       - name: Benchmarks
         run: cyrius bench tests/yantra.bcyr
+
+      - name: Fuzz
+        # The CDP JSON escaper against seeded strings (tests/yantra.fcyr).
+        run: cyrius fuzz tests/yantra.fcyr
 
       - name: Bundle library (distlib)
         run: cyrius distlib
@@ -72,12 +80,14 @@ jobs:
           cyrius build --no-deps tests/yantra_raw_include.tcyr build/yantra-raw-include
           ./build/yantra-raw-include
 
-      - name: No undefined function in any test or program build
+      - name: No undefined function in any test, program or example build
         # 1.0.10: an undefined function no path reaches is only a warning, so a
         # file whose include list misses a module builds rc 0. Nine tests and
         # programs/benchmarks.cyr lacked src/security.cyr through 1.0.9. Builds
         # every tests/ and programs/ file (after distlib, for the raw-include
-        # test) and fails on the warning.
+        # test) and fails on the warning. 1.2.1: also builds every
+        # examples/**/*.tcyr against this tree's dist/yantra.cyr, copied to
+        # lib/yantra.cyr for the run and put back after (see the script).
         run: bash scripts/ci/no-undefined-fns.sh
 
       - name: Upload library bundle
@@ -319,10 +329,11 @@ jobs:
     name: E2E (iOS / XCUITest)
     runs-on: macos-latest
     needs: [build-and-test]
-    # Gating. The full XCUITest e2e passes 4/4 on the hosted runner (open Settings
-    # → page source → tap a native cell → close) on a matched Xcode 26.x / iOS 26.x
-    # pair (was Xcode 16.4 / iOS 18.x through 1.0.1, until the runner image dropped
-    # the 18.x/16.4 generation) with a prebuilt WebDriverAgent + appium:noReset.
+    # Gating. The full XCUITest e2e passes on the hosted runner (open Settings →
+    # page source → element state → tap a native cell → close) on a matched
+    # Xcode 26.x / iOS 26.x pair (was Xcode 16.4 / iOS 18.x through 1.0.1, until
+    # the runner image dropped the 18.x/16.4 generation) with a prebuilt
+    # WebDriverAgent + appium:noReset.
     # The generation is derived from the active Xcode at run time — see the boot
     # step below and architecture 005.
     steps:

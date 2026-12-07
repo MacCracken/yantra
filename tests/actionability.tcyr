@@ -9,8 +9,12 @@
 #     passes fails with NOT_ACTIONABLE and the reason;
 #   - the deadline is time, not passes: a 60 ms check against a 300 ms budget
 #     stops near 300 ms (1.1.0's 1000-pass ceiling would have run 60 s);
-#   - the `_now` verbs and is_* never wait, and each verb asks for its mode.
-# Plus the page-JS and W3C-args builders' escaping.
+#   - the `_now` verbs and is_* never wait, and each verb asks for its mode;
+#   - an op that fails because the element changed after its check (the
+#     re-check no longer passes) waits again; one that fails on an element that
+#     still passes is an ACTION failure at once (1.2.1).
+# Plus the page-JS and W3C-args builders' escaping, and the web selector
+# translation shared by CDP and WebDriver (1.2.1).
 #
 # MUTATIONS (run when written, each fails the rows named):
 #   - `_yantra_wait_el` returning `el` as soon as it is located: "ready on the
@@ -19,6 +23,14 @@
 #     budget" / "about budget / check-time checks" rows;
 #   - `_yantra_wait_fail` reporting NO_ELEMENT for every answer: "NOT_ACTIONABLE
 #     when matched but hidden" and "the reason names hidden".
+#   - (1.2.1) `_yantra_wait_act` ending on any op failure, with no re-wait: the
+#     six "detached / covered between check and …" rows;
+#   - re-waiting without the re-check: the "refused click on a ready element"
+#     rows (1001 clicks);
+#   - re-waiting with no pause between attempts: "retries back off" (about a
+#     million clicks in 300 ms on a fast Mac, which also overran fail_ops);
+#   - an XPath literal that always uses '…': "an apostrophe goes in double
+#     quotes", "both quotes: concat …" and "@id/ becomes an id XPath".
 
 include "lib/net.cyr"
 include "lib/mmap.cyr"
@@ -45,7 +57,12 @@ include "src/mobile.cyr"
 # ready_after: the check that first answers READY (1-based); 0 = never
 # answer:      what a check answers before then
 # delay_ms:    how long each check takes (a simulated round trip)
-struct Fake { present; ready_after; answer; delay_ms; checks; clicks; keys; last_mode; locates; }
+# fail_ops:    the first fail_ops ops (click / send_keys / text / attr) fail;
+#              after_fail is what the next check answers after each failure
+# fatal:       when non-zero, locate answers 0 - fatal (a dead session / bad selector)
+# vanish_after: when non-zero, locate finds nothing from that locate on
+struct Fake { present; ready_after; answer; delay_ms; checks; clicks; keys; last_mode; locates;
+              fail_ops; after_fail; ops; pending; fatal; vanish_after; closes; recheck_mode; }
 
 fn fake_new(present, ready_after, answer, delay_ms): i64 {
     var f: Fake = alloc(sizeof(Fake));
@@ -58,7 +75,24 @@ fn fake_new(present, ready_after, answer, delay_ms): i64 {
     f.keys = 0;
     f.last_mode = 0 - 1;
     f.locates = 0;
+    f.fail_ops = 0;
+    f.after_fail = _YANTRA_CK_READY;
+    f.ops = 0;
+    f.pending = 0;
+    f.fatal = 0;
+    f.vanish_after = 0;
+    f.closes = 0;
+    f.recheck_mode = 0 - 1;
     return f;
+}
+
+# Count an op; 1 when it is one of the first fail_ops, which fail.
+fn fake_op_fails(f): i64 {
+    var g: Fake = f;
+    g.ops = g.ops + 1;
+    if (g.ops > g.fail_ops) { return 0; }
+    g.pending = 1;
+    return 1;
 }
 
 impl Transport for Fake {
@@ -68,24 +102,39 @@ impl Transport for Fake {
     fn eval_bool(self, js): i64 { return 1; }
     fn locate(self, sel): i64 {
         self.locates = self.locates + 1;
+        if (self.fatal != 0) { return 0 - self.fatal; }
         if (self.present == 0) { return 0; }
+        if (self.vanish_after != 0 && self.locates >= self.vanish_after) { return 0; }
         return "el-1";
     }
     fn check(self, el, mode): i64 {
         self.checks = self.checks + 1;
         self.last_mode = mode;
         if (self.delay_ms > 0) { _yantra_sleep_ms(self.delay_ms); }
+        if (self.pending == 1) { self.pending = 0; self.recheck_mode = mode; return self.after_fail; }
         if (self.ready_after != 0 && self.checks >= self.ready_after) { return _YANTRA_CK_READY; }
         return self.answer;
     }
-    fn click(self, el): i64 { self.clicks = self.clicks + 1; return 1; }
-    fn send_keys(self, el, text): i64 { self.keys = self.keys + 1; return 1; }
-    fn text(self, el): i64 { return "fake text"; }
+    fn click(self, el): i64 {
+        self.clicks = self.clicks + 1;
+        if (fake_op_fails(self) == 1) { return 0; }
+        return 1;
+    }
+    fn send_keys(self, el, text): i64 {
+        self.keys = self.keys + 1;
+        if (fake_op_fails(self) == 1) { return 0; }
+        return 1;
+    }
+    fn text(self, el): i64 {
+        if (fake_op_fails(self) == 1) { return 0; }
+        return "fake text";
+    }
     fn attr(self, el, name): i64 {
+        if (fake_op_fails(self) == 1) { return 0; }
         if (streq(name, "title") == 1) { return "fake title"; }
         return 0;
     }
-    fn close(self): i64 { return 0; }
+    fn close(self): i64 { self.closes = self.closes + 1; return 0; }
 }
 
 # A session (not registered for teardown) over a fresh fake.
@@ -224,14 +273,259 @@ fn case_null_guards(): i64 {
     return 0;
 }
 
+# The element went away between the check and the click (the click failed, and
+# the re-check finds nothing): wait again and click the element that is there.
+fn case_rewait_after_detach(): i64 {
+    var f: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    f.fail_ops = 1;
+    f.after_fail = _YANTRA_CK_NONE;
+    var s = fake_session(f);
+    assert_eq(yantra_click(s, "#b"), 1, "detached between check and click: click succeeds after a re-wait");
+    assert_eq(f.clicks, 2, "detached between check and click: clicked twice");
+    assert_eq(f.checks, 3, "detached between check and click: check, re-check, check");
+    assert_eq(yantra_last_error(), YANTRA_OK, "detached between check and click: no error");
+    var f2: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    f2.fail_ops = 1;
+    f2.after_fail = _YANTRA_CK_OBSCURED;
+    s = fake_session(f2);
+    assert_eq(yantra_type(s, "#i", "hi"), 1, "covered between check and type: type succeeds after a re-wait");
+    assert_eq(f2.keys, 2, "covered between check and type: typed twice");
+    var f3: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    f3.fail_ops = 1;
+    f3.after_fail = _YANTRA_CK_NONE;
+    s = fake_session(f3);
+    assert_streq(yantra_attr(s, "#i", "title"), "fake title", "detached between check and attr: re-read, not absent");
+    assert_eq(f3.last_mode, _YANTRA_MODE_ATTACHED, "attr waits in ATTACHED mode");
+    assert_eq(f3.recheck_mode, _YANTRA_MODE_PRESENT, "attr re-checks in PRESENT mode, which costs a real call");
+    assert_eq(f3.checks, 3, "detached between check and attr: check, re-check, check");
+    var f4: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    f4.fail_ops = 1;
+    f4.after_fail = _YANTRA_CK_NONE;
+    s = fake_session(f4);
+    assert_streq(yantra_text(s, "#i"), "fake text", "detached between check and text: re-read");
+    return 0;
+}
+
+# A click that fails on an element that still passes its checks is an ACTION
+# failure at once, not a re-wait; one that keeps failing stops at the deadline.
+fn case_op_failure_on_ready_element(): i64 {
+    var f: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    f.fail_ops = 1000;
+    f.after_fail = _YANTRA_CK_READY;
+    var s = fake_session(f);
+    assert_eq(yantra_click(s, "#b"), 0, "a refused click on a ready element fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_ACTION, "a refused click on a ready element: ACTION");
+    assert_streq(yantra_last_error_str(), "click failed", "a refused click: the message names the click");
+    assert_eq(f.clicks, 1, "a refused click on a ready element: no retry");
+    assert_eq(yantra_attr(s, "#b", "title"), 0, "an attr read that fails on a ready element is 0");
+    assert_eq(yantra_last_error(), YANTRA_OK, "an attr of a ready element is absent, not an error");
+    var f2: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    f2.fail_ops = 1000000;
+    f2.after_fail = _YANTRA_CK_NONE;
+    s = fake_session(f2);
+    var t0 = clock_now_ms();
+    assert_eq(yantra_click(s, "#b"), 0, "a click that keeps failing fails");
+    var took = clock_now_ms() - t0;
+    assert_eq(yantra_last_error(), YANTRA_ERR_ACTION, "a click that keeps failing: ACTION");
+    assert(f2.clicks > 1, "a click that keeps failing: it re-waited");
+    assert(f2.clicks < 40, "a click that keeps failing: retries back off (a pause between them)");
+    assert(took < 1000, "a click that keeps failing: it stops at the deadline");
+    var f3: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    f3.fail_ops = 1;
+    f3.after_fail = _YANTRA_CK_NONE;
+    s = fake_session(f3);
+    store64(s + 16, 0);
+    assert_eq(yantra_click(s, "#b"), 0, "auto-wait off: a failed click is not retried");
+    assert_eq(f3.clicks, 1, "auto-wait off: one click");
+    return 0;
+}
+
+# Web selectors: CSS unless a prefix makes them XPath; the same XPath for CDP's
+# page lookup and WebDriver's locator; XPath literals that survive quotes.
+fn case_web_selectors(): i64 {
+    var tx = "//body//*[not(self::script or self::style or self::noscript)][text()[contains(.,";
+    var b = alloc(256);
+    var o = _cdp_b_cstr(b, 0, tx);
+    o = _cdp_b_cstr(b, o, "'Save')]]");
+    store8(b + o, 0);
+    var a = default_alloc();
+    assert_streq(_yantra_web_xpath(a, "text:Save"), b, "text: becomes an own-text XPath");
+    o = _cdp_b_cstr(b, 0, tx);
+    o = _cdp_b_cstr(b, o, "\"it's\")]]");
+    store8(b + o, 0);
+    assert_streq(_yantra_web_xpath(a, "text:it's"), b, "an apostrophe goes in double quotes");
+    o = _cdp_b_cstr(b, 0, tx);
+    o = _cdp_b_cstr(b, o, "concat('a',\"'\",'b\"c'))]]");
+    store8(b + o, 0);
+    assert_streq(_yantra_web_xpath(a, "text:a'b\"c"), b, "both quotes: concat, split at the apostrophe");
+    assert_streq(_yantra_web_xpath(a, "@id/x'y"), "//*[@id=\"x'y\"]", "@id/ becomes an id XPath");
+    assert_streq(_yantra_web_xpath(a, "/html/body"), "/html/body", "an XPath selector is used as written");
+    assert_streq(_wd_sel_using("text:x", 0), "xpath", "web text: is an XPath locator");
+    assert_streq(_wd_sel_using("@id/x", 0), "xpath", "web @id/ is an XPath locator, not W3C-less \"id\"");
+    assert_streq(_wd_sel_using("#x", 0), "css selector", "web default is CSS");
+    assert_streq(_wd_sel_value(a, "#x", 0), "#x", "web CSS is passed as written");
+    assert_streq(_wd_sel_using("@id/x", 1), "id", "mobile @id/ is a resource id");
+    assert_streq(_wd_sel_value(a, "@id/x", 1), "x", "mobile @id/ strips the prefix");
+    assert_streq(_wd_sel_using("text:x", 1), "-android uiautomator", "Android text: is a UiSelector");
+    assert_streq(_wd_sel_value(a, "text:a\"b", 1), "new UiSelector().text(\"a\\\"b\")", "Android text: escapes quotes");
+    assert_streq(_wd_sel_using("text:x", 2), "-ios predicate string", "iOS text: is a predicate, not a UiSelector");
+    assert_streq(_wd_sel_value(a, "text:a\"b", 2), "label == \"a\\\"b\" OR name == \"a\\\"b\" OR value == \"a\\\"b\"",
+        "iOS text: matches label, name or value, escaped");
+    assert_streq(_wd_sel_using("~Add", 2), "accessibility id", "~ is an accessibility id");
+    assert_streq(_wd_sel_value(a, "~Add", 2), "Add", "~ strips the prefix");
+    assert_streq(_wd_sel_using("//x", 2), "xpath", "mobile / is XPath");
+    assert_streq(_wd_sel_using("ok", 1), "id", "mobile default is a resource id");
+    assert_streq(_cdp_js_find(a, "#a"), "document.querySelector(\"#a\")", "CDP finds CSS with querySelector");
+    assert_streq(_cdp_js_find(a, "/html"), "document.evaluate(\"/html\",document,null,9,null).singleNodeValue",
+        "CDP finds XPath with document.evaluate");
+    return 0;
+}
+
+# A dead session or a refused selector ends the wait at once with its own
+# error; through 1.2.0 each waited out the deadline and reported NO_ELEMENT.
+fn case_fatal_answers_stop_the_wait(): i64 {
+    var f: Fake = fake_new(1, 0, _YANTRA_CK_NONE, 0);
+    f.fatal = _YANTRA_CK_DEAD;
+    var s = fake_session(f);
+    var t0 = clock_now_ms();
+    assert_eq(yantra_click(s, "#b"), 0, "dead session: click fails");
+    assert(clock_now_ms() - t0 < 150, "dead session: at once, not at the deadline");
+    assert_eq(f.locates, 1, "dead session: one locate");
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "dead session: CONNECT");
+    assert_eq(yantra_is_visible(s, "#b"), 0, "dead session: is_visible is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "dead session: is_visible says CONNECT");
+    var f2: Fake = fake_new(1, 0, _YANTRA_CK_NONE, 0);
+    f2.fatal = _YANTRA_CK_BADSEL;
+    s = fake_session(f2);
+    assert_eq(yantra_text(s, "div["), 0, "bad selector: text fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_ACTION, "bad selector: ACTION");
+    assert_streq(yantra_last_error_str(), "invalid selector", "bad selector: the message says so");
+    assert_eq(f2.locates, 1, "bad selector: one locate");
+    var f3: Fake = fake_new(1, 0, _YANTRA_CK_DEAD, 0);
+    s = fake_session(f3);
+    assert_eq(yantra_type(s, "#i", "x"), 0, "a check that finds the session gone: type fails");
+    assert_eq(f3.checks, 1, "a check that finds the session gone: one check");
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "a check that finds the session gone: CONNECT");
+    return 0;
+}
+
+# An element that matched but was not ready, then went away, is reported by
+# the reason it was seen with, not NO_ELEMENT.
+fn case_seen_reason_survives_a_late_miss(): i64 {
+    var f: Fake = fake_new(1, 0, _YANTRA_CK_HIDDEN, 0);
+    f.vanish_after = 3;
+    var s = fake_session(f);
+    assert_eq(yantra_click(s, "#b"), 0, "seen hidden, then gone: click fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NOT_ACTIONABLE, "seen hidden, then gone: NOT_ACTIONABLE");
+    assert_streq(yantra_last_error_str(), "element not actionable: hidden", "seen hidden, then gone: the reason");
+    return 0;
+}
+
+# click_now names its failure: NO_ELEMENT when the element is not there.
+fn case_click_now_names_its_failure(): i64 {
+    var f: Fake = fake_new(1, 0, _YANTRA_CK_NONE, 0);
+    f.fail_ops = 1;
+    f.after_fail = _YANTRA_CK_NONE;
+    var s = fake_session(f);
+    assert_eq(yantra_click_now(s, "#b"), 0, "click_now on a gone element fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NO_ELEMENT, "click_now on a gone element: NO_ELEMENT");
+    var f2: Fake = fake_new(1, 0, _YANTRA_CK_NONE, 0);
+    f2.fail_ops = 1;
+    f2.after_fail = _YANTRA_CK_READY;
+    s = fake_session(f2);
+    assert_eq(yantra_click_now(s, "#b"), 0, "click_now refused on a present element fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_ACTION, "click_now refused on a present element: ACTION");
+    return 0;
+}
+
+# The session registry: registration, close, teardown, slot reuse, and growth
+# past 64 (through 1.2.0 a 65th session was never torn down).
+fn case_registry(): i64 {
+    var base = yantra_open_session_count();
+    var f: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    var s1 = fake_session(f);
+    _yantra_register(s1);
+    assert_eq(yantra_open_session_count(), base + 1, "a registered session is counted");
+    yantra_close(s1);
+    assert_eq(yantra_open_session_count(), base, "close unregisters it");
+    assert_eq(f.closes, 1, "close closes the transport");
+    var g: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    for (var i = 0; i < 70; i = i + 1) { _yantra_register(fake_session(g)); }
+    assert_eq(yantra_open_session_count(), base + 70, "70 sessions are all registered");
+    yantra_teardown_all();
+    assert_eq(g.closes, 70, "teardown closes every one of them");
+    assert_eq(yantra_open_session_count(), 0, "teardown leaves none registered");
+    # Fill every slot, free one, register again: the array must not grow.
+    var cap = _yantra_reg_cap;
+    var h: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    var last = 0;
+    for (var j = 0; j < cap; j = j + 1) { last = fake_session(h); _yantra_register(last); }
+    assert_eq(yantra_open_session_count(), cap, "every slot is taken");
+    yantra_close(last);
+    _yantra_register(s1);
+    assert_eq(_yantra_reg_cap, cap, "a freed slot is reused (the array did not grow)");
+    assert_eq(yantra_open_session_count(), cap, "the reused slot holds the new session");
+    yantra_teardown_all();
+    return 0;
+}
+
+# Null guards on the verbs that had none (1.2.1).
+fn case_more_null_guards(): i64 {
+    var f: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    var s = fake_session(f);
+    assert_eq(yantra_navigate(s, 0), 0, "navigate(null url) is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NULL, "navigate(null url): NULL");
+    assert_eq(yantra_eval_str(s, 0), 0, "eval_str(null) is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NULL, "eval_str(null): NULL");
+    assert_eq(yantra_eval_bool(s, 0), 0, "eval_bool(null) is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NULL, "eval_bool(null): NULL");
+    assert_eq(yantra_mobile_open(0, "x"), 0, "mobile_open(null platform) is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NULL, "mobile_open(null platform): NULL");
+    assert_eq(yantra_mobile_open("android", 0), 0, "mobile_open(null app) is 0");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NULL, "mobile_open(null app): NULL");
+    assert_streq(yantra_url(s), "fake://", "url reads the transport");
+    assert_eq(yantra_last_error(), YANTRA_OK, "url clears the last error");
+    return 0;
+}
+
+# The page check's numbers are main.cyr's (the JS hard-codes them).
+fn case_check_numbers(): i64 {
+    assert_eq(_YANTRA_MODE_ATTACHED, 0, "mode attached is 0 in the page check");
+    assert_eq(_YANTRA_MODE_CLICK, 1, "mode click is 1");
+    assert_eq(_YANTRA_MODE_TYPE, 2, "mode type is 2");
+    assert_eq(_YANTRA_MODE_VISIBLE, 3, "mode visible is 3");
+    assert_eq(_YANTRA_MODE_ENABLED, 4, "mode enabled is 4");
+    assert_eq(_YANTRA_CK_HIDDEN, 2, "answer hidden is 2");
+    assert_eq(_YANTRA_CK_DISABLED, 3, "answer disabled is 3");
+    assert_eq(_YANTRA_CK_READONLY, 4, "answer readonly is 4");
+    assert_eq(_YANTRA_CK_MOVING, 5, "answer moving is 5");
+    assert_eq(_YANTRA_CK_OBSCURED, 6, "answer obscured is 6");
+    assert_eq(_YANTRA_CK_BADSEL, 8, "answer bad selector is 8");
+    assert_eq(_YANTRA_MODE_PRESENT, 5, "mode present is 5");
+    var fnsrc = _yantra_js_check_fn();
+    assert(strstr(fnsrc, "if(m==0||m==5)return 1;") >= 0, "the page check answers ready for attached and present");
+    assert(strstr(fnsrc, "return 8;") >= 0, "the page check answers 8 for a node that is not an element");
+    assert(strstr(fnsrc, "res(5)") >= 0, "the page check answers 5 for moving");
+    return 0;
+}
+
 # Builders: the selector is JS-escaped into the page check, and the element
 # id is JSON-escaped under the W3C element key.
 fn case_builders_escape(): i64 {
-    var js = _cdp_js_check("#a\"b", 1);
-    assert(memeq(js, "(function(e,m){", 15) == 1, "page check is an immediately called function");
-    assert(strstr(js, ")(document.querySelector(\"#a\\\"b\"),1)") >= 0, "page check escapes the selector");
-    assert_streq(_wd_elem_args("x\"y"), "[{\"element-6066-11e4-a52e-4f735466cecf\":\"x\\\"y\"}]",
+    var a = default_alloc();
+    var js = _cdp_js_check(a, "#a\"b", 1);
+    assert(memeq(js, "(function(){var e;try{e=", 24) == 1, "page check is an immediately called function");
+    assert(strstr(js, "e=document.querySelector(\"#a\\\"b\")}catch(x){return 8}") >= 0,
+        "page check escapes the selector, and answers 8 when the lookup throws");
+    assert(strstr(js, ")(e,1)})()") >= 0, "page check runs the check function in the mode asked");
+    assert_streq(_wd_elem_args(a, "x\"y", 0), "[{\"element-6066-11e4-a52e-4f735466cecf\":\"x\\\"y\"}]",
         "W3C args use the web element key and escape the id");
+    assert_streq(_wd_elem_args(a, "e1", "data-x\"y"),
+        "[{\"element-6066-11e4-a52e-4f735466cecf\":\"e1\"},\"data-x\\\"y\"]", "W3C args carry an escaped extra string");
+    assert(strstr(_cdp_js_type(a, "#i", "a\"b\\c\nd"), "var v=\"a\\\"b\\\\c\\nd\";") >= 0,
+        "typed text is JS-escaped into the page");
+    assert(strstr(_cdp_js_attr(a, "#i", "x\"y"), "getAttribute(\"x\\\"y\")") >= 0,
+        "an attribute name is JS-escaped into the page");
     return 0;
 }
 
@@ -251,6 +545,15 @@ fn main() {
     case_is_verbs_answer_at_once();
     case_null_guards();
     case_builders_escape();
+    case_rewait_after_detach();
+    case_op_failure_on_ready_element();
+    case_web_selectors();
+    case_fatal_answers_stop_the_wait();
+    case_seen_reason_survives_a_late_miss();
+    case_click_now_names_its_failure();
+    case_registry();
+    case_more_null_guards();
+    case_check_numbers();
     return assert_summary();
 }
 

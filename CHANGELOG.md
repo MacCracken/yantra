@@ -2,6 +2,251 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.2.1] - 2026-12-06
+
+Patch release: the P(-1) sweep. Ten independent auditors read 1.2.0 and found 94 distinct
+defects. 74 are fixed, 6 are partly fixed and 1 is mitigated, with the real fix filed upstream;
+13 are deferred or won't-fix, each with its reason. A one-round adversarial review of this diff
+followed. It raised 17 issues: 16 were confirmed and fixed here, and 1 was refuted. Details and
+the full table: [docs/audit/2026-12-06-audit.md](docs/audit/2026-12-06-audit.md).
+The pin stays at cyrius **6.7.18**. No verb is added, renamed or removed.
+
+### Breaking (bug fixes that change behaviour)
+
+Each of these fixes a defect, and each can fail a test written against the old behaviour.
+
+- **`yantra_type` replaces the field's value on every backend.** Over WebDriver it used to
+  append: `"bob"` + `"alice"` became `"bobalice"`, where CDP gave `"alice"`.
+  - A browser field is emptied by script before the keys go in; an Appium field by W3C Element
+    Clear. **Migrate:** to append, type the whole text.
+- **`yantra_navigate` over CDP returns 0 with `YANTRA_ERR_NAV`** in three cases where it used to
+  return 1:
+  - the navigation failed (an error reply, or `net::ERR_*` such as a refused connection; an
+    HTTP error status still loads, as over WebDriver);
+  - the page did not reach `readyState` "complete" within 30 s (Playwright's navigation
+    timeout). It used to return 1 after the 5 s element wait.
+  - A 204 response, a download, or a navigation another one replaced (`net::ERR_ABORTED`) is
+    still success, as over WebDriver. A session that dies while the page loads fails at once
+    with `YANTRA_ERR_CONNECT`.
+- **`yantra_attr` over WebDriver reads `getAttribute`, as CDP always did.** W3C Get Element
+  Attribute answered `"https://host/p"` for `href="/p"`, `"true"` for a bare `disabled`, and,
+  in chromedriver, a live property for `value`. Appium is unchanged.
+- **`yantra_eval_bool` counts truthiness and awaits a promise on every backend.** CDP counted
+  only a JSON `true`, so a count of 3 was 0 there and 1 over WebDriver. WebDriver counted a
+  promise as true, being an object. Over CDP the script is still evaluated as written, so a
+  statement list still works there.
+- **A dead session or an invalid selector fails at once**, instead of waiting 5 s and reporting
+  `YANTRA_ERR_NO_ELEMENT`:
+  - a closed session, a lost connection, a crashed driver, or "invalid session id" gives
+    `YANTRA_ERR_CONNECT` ("the browser or driver no longer answers");
+  - a selector the browser or driver refuses gives `YANTRA_ERR_ACTION` ("invalid selector").
+  - `yantra_is_visible` / `yantra_is_enabled` set these too.
+- **A failed WebDriver open reports why.** A driver that refused the session gives
+  `YANTRA_ERR_SESSION` (it was `CONNECT`) and is not retried (it relaunched the browser four
+  times). An Appium server that cannot be reached gives `YANTRA_ERR_CONNECT` (it was `SESSION`).
+  A `POST /session` that timed out is not retried. The message carries the stage, the HTTP
+  status and the driver's own reason.
+- **Each `yantra_web_open("chromium")` opens a page of its own** (`PUT /json/new`) and closes it
+  at `yantra_close`. Every session used to attach to the first page `/json` listed, so two
+  sessions drove one tab. An endpoint that cannot create targets falls back to the old
+  behaviour.
+- **A JS dialog is dismissed over CDP**, as WebDriver's default does; a `beforeunload` prompt is
+  accepted. It used to block the call until the read timed out, which killed the session.
+- **A TLS pin must be a SHA-256 hex digest**: 64 hex digits, with optional `:` separators.
+  Anything else fails at set time with `YANTRA_ERR_VERIFY`. It used to be accepted, and every
+  connection then failed.
+
+### Fixed
+
+- **Selectors** (the roadmap's `text:` item, which turned out to be wider):
+  - On CDP, `/xpath`, `text:v` and `@id/v` never matched: every selector went to
+    `querySelector`, which throws on them.
+  - Over WebDriver:
+    - `@id/v` used a locator strategy W3C does not have;
+    - `text:` broke on an apostrophe;
+    - `text:` tested only an element's first text node.
+  - On iOS, `text:` sent the Android-only UiSelector strategy.
+  - Every web backend now shares one translation to XPath, with literals that survive both
+    quote kinds. `text:v` matches an element in `<body>` (not a script, style or noscript) with
+    a text node of its own containing `v`. On iOS, `text:v` is an element whose label, name or
+    value is `v`.
+- **The wait loop:**
+  - An op that fails because the page changed between the check and the act now waits again.
+    "The page changed" means the element was replaced, detached or covered, and the re-check
+    no longer passes. It used to be an ACTION failure, or for `attr` a wrong "absent" (the
+    roadmap's detach item, for every backend).
+  - The reason from the last pass that matched survives a final pass that did not.
+  - Passes start 5 ms apart from their starts, so a click check's two frames are not followed
+    by another 5 ms sleep.
+  - Retries after a failed op back off from 5 ms to 100 ms, so a page that keeps changing under
+    the act is not hammered.
+  - `click_now` / `tap_now` report `NO_ELEMENT` for a missing element; over CDP they said
+    "click failed".
+- **CDP:**
+  - **`yantra_web_open("chromium")` took 5 s, in every release.** Chromium's DevTools HTTP
+    server keeps the connection open after its reply, so the discovery read waited out its 5 s
+    timeout. It now stops at `Content-Length`: open takes ~24 ms (5.3 s in 1.2.0).
+  - A reply bayan could not parse, or a ping or pong frame, no longer ends the wait as a lost
+    connection.
+  - A failed send closes the session instead of waiting out the timeout. A session whose first
+    command fails is not handed out.
+  - The socket read timeout is 30 s, so a slow page's navigate no longer kills the session.
+    That a read timeout is fatal at all is lib/ws.cyr's: filed upstream.
+  - A thrown value is no longer returned as the result.
+  - Typing sets the value through the prototype's setter, so React's value tracker sees the
+    change and `onChange` runs. A contenteditable element is typed into. An element with no
+    value fails instead of reporting success.
+  - A click on an SVG element dispatches a click event (SVG has no `click()`). `yantra_text` of
+    an SVG element reads `textContent`.
+  - The hit test accepts a hit anywhere inside a `<label>` for the element (a styled checkbox).
+    It measures the viewport without its scrollbars, and correctly in quirks mode, where the
+    root's client size is the document's.
+  - A form control inside a contenteditable container is typed into as a form control.
+  - Discovery:
+    - checks for a 200 status;
+    - retries an `EINTR` read;
+    - no longer dereferences a non-string `type`;
+    - starts at 16 KiB, not 256 KiB per attempt.
+  - A second `yantra_close` closed the socket's number again, by then possibly another
+    session's.
+- **WebDriver / Appium:**
+  - A failed `text` or `attr` re-checks the element with a real call, so a stale element waits
+    again instead of reading as a failed read or an absent attribute.
+  - **Every call is bounded and capped:**
+    - a 15 s connect;
+    - 60 s, or 330 s for calls that can wait on a page load;
+    - replies capped at 256 KiB, or 16 MiB for page source, scripts and text.
+    - Through 1.2.0 a stalled driver blocked the test for ever, and a page source over
+      256 KiB came back 0 with no error. Only the session DELETE is still unbounded: sandhi has
+      no DELETE with options.
+  - Element and session ids are decoded (they were raw JSON tokens). Older Appium's `ELEMENT`
+    key is read.
+  - The text-attached check costs no round trip (one execute per `text` / `attr`), and the
+    check script is built once per mode. Request bodies are built in the session's arena.
+  - `eval_str` / `eval_bool` accept a trailing `;` or `// comment`.
+  - An Appium attribute name is percent-encoded. `"data-a?b"` used to read attribute `data-a`.
+  - The Appium open budget is always a minute past the iOS WDA launch timeout. It was a fixed
+    7 min, which cut off a raised WDA timeout mid-build.
+  - `yantra_mobile_source` sets `YANTRA_ERR_ACTION` when it fails.
+- **Elsewhere:**
+  - The session registry grows past 64 sessions. A 65th was silently never torn down.
+  - The host, iOS device, UDID and prebuilt-WDA setters keep a copy of their string. A null
+    host restores 127.0.0.1.
+  - `yantra_navigate(s, 0)`, `yantra_eval_*(s, 0)` and `yantra_mobile_open(0, …)` set
+    `YANTRA_ERR_NULL`. The first two and the third with a null platform used to crash, and a
+    null app id was sent as `""`.
+  - `yantra_url` sets `YANTRA_ERR_ACTION` when it fails, and `url` and `eval_*` clear the last
+    error.
+  - Every verb opens a trace span.
+  - An out-of-range WebDriver port no longer writes past the base-URL buffer.
+
+### Security
+
+- **The mobile `POST /session` carries the endpoint's TLS pin.** It went out with default
+  trust, so a CA-issued MITM certificate passed, and a self-signed pinned endpoint could not be
+  opened at all.
+- **A pin that cannot be registered fails the open** with `YANTRA_ERR_VERIFY`; sandhi's
+  registry holds 16 endpoints. The 17th pinned endpoint used to connect unpinned.
+- **Pins are validated** as SHA-256 hex digests (see Breaking).
+- Every WebDriver call now carries the pin on its own options; the registry is used only for
+  the session's DELETE.
+
+### Performance
+
+Memory left on the global heap per operation, from `programs/benchmarks.cyr` (which now prints
+it and takes the browser as its argument). Each session's commands now run in an arena that is
+reset per command:
+
+| | 1.2.0 | 1.2.1 |
+|---|---|---|
+| CDP click (actionable) | 9,652 B | 164 B |
+| CDP type | 10,248 B | 151 B |
+| CDP navigate + click + assert | 21,880 B | 1,524 B |
+| WebDriver navigate | 532,112 B | 464 B |
+| WebDriver click (actionable) | 808,388 B | 1,504 B |
+| WebDriver navigate + click + assert | 1,607,144 B | 2,400 B |
+
+`yantra_web_open("chromium")` is ~24 ms (5.3 s in every earlier release), and `yantra_close` of
+it ~1 ms.
+
+What WebDriver still leaves (0.5–5 KB) is sandhi's per-connection state, which uses the global
+heap even on its `_a` paths (filed). Round-trip times are unchanged: CDP click 33.2 ms, flow
+49.6 ms. WebDriver `type` costs one more round trip (~22 ms vs 18.4 ms) for emptying the field.
+
+### Tests
+
+- **New `tests/protocol.tcyr`** (92 rows, offline):
+  - CDP escaping sizes, raw reply ids, dialog events and discovery parsing;
+  - JS wrapping;
+  - WebDriver reply decoding and failure classification, built on sandhi's own response
+    struct;
+  - the open-failure mapping, URL bounds, percent-encoding and the setters' copies.
+- **`tests/actionability.tcyr`** goes from 60 to 165 rows:
+  - the re-wait, and the fatal answers;
+  - the kept reason, and `click_now`'s error;
+  - the registry past 64 sessions, and the new null guards;
+  - the page check's numbers, and the selector translation for all three dialects;
+  - escaping of typed text and attribute names.
+- **`tests/m8.tcyr`** adds the pin-format rows. **`tests/cdp_close_once.tcyr`** adds a second
+  close, which must close nothing.
+- **`tests/yantra.tcyr`** checks `yantra_version()` against `VERSION`.
+- **`tests/yantra.fcyr`** fuzzes the JSON escaper (it ignored its input).
+- **e2e:**
+  - The shared web cases add `click_now` on every backend, replace-on-type (a pre-filled field, a React-style tracked field,
+    a contenteditable), attr `href` / `disabled`, eval truthiness, promises and trailing `;`,
+    an invalid selector failing at once, a CDP dialog, and a closed session failing at once.
+  - Their timers are 600 ms, so a slow driver's first check cannot miss the change.
+  - Chromium adds a closed-port URL and two sessions on two pages. iOS adds `text:`, `~` and
+    a closed session.
+  - Also: a button below the fold in quirks mode, an input inside a contenteditable, and a
+    CDP statement-list `eval_bool`.
+- Mutation-checked:
+  - the re-wait, the re-check and the XPath literal;
+  - the escape sizing, the failure classification and the retry rule;
+  - close-once.
+
+### CI and docs
+
+- **CI:**
+  - `cyrius lint --strict` (plain lint exits 0 on warnings).
+  - The unit tests run as a glob, so a new test cannot be left off a list.
+  - A fuzz step.
+  - The `examples/` consumer files are built against `dist/yantra.cyr`.
+  - The release job checks that `VERSION`, `yantra_version()` and the CHANGELOG header agree.
+- **Docs:**
+  - The guides' selector tables match the code.
+  - The examples' invalid XPath is fixed.
+  - The README's canonical test returns `assert_summary()`; it exited 0 on a failed assertion.
+  - Getting-started no longer says `eval_str` waits.
+  - Stale status counts are replaced.
+  - [ADR 0003](docs/adr/0003-auto-wait-means-actionability.md) records the 1.2.1 wait rules.
+  - Architecture [007](docs/architecture/007-sandhi-webdriver-verbs-take-no-options.md) explains
+    why the W3C requests are yantra's own; [008](docs/architecture/008-a-cdp-read-timeout-closes-the-session.md)
+    explains why the CDP read backstop is 30 s.
+
+### Filed upstream
+
+In `cyrius/docs/development/issues/`:
+- lib/ws.cyr: a read timeout between frames marks the connection closed.
+- sandhi: its RPC calls take no options (timeouts, caps, a pool, DELETE).
+- The stdlib vendors yantra 1.0.11 as `lib/yantra.cyr`.
+
+### Verification
+
+- **Unit tests**, all files: actionability 165, protocol 92, m8 26, cdp_close_once 8, m5 14,
+  cdp_nodelay 6, cdp_http_short_send 4, open_retry_backoff 3, yantra 5, and the fuzz harness.
+  - actionability, protocol and m8 also pass as PE under wine and as aarch64 under qemu.
+- **Static checks:** `cyrius lint --strict` and `fmt --check` are clean on every `src/` and
+  `programs/` file.
+- **Smoke builds:** `--win`, `--agnos` and `--aarch64` link.
+- **Bundle:** `distlib` builds, the raw-include test passes, and the undefined-function check
+  covers 23 files plus 3 examples.
+- **Live e2e:**
+  - Chromium over CDP 93/93 and chromedriver 78/78 (Chromium 158);
+  - on ecb: iOS 16/16 (iPhone 17 / iOS 26.5, headless) and Safari 78/78 (Safari 27.2);
+  - every unit test file also passes natively on ecb (arm64 macOS);
+  - Firefox, WebKit and Android are CI's.
+
 ## [1.2.0] - 2026-12-06
 
 Minor release: the roadmap release. It ships the three 1.x roadmap items (actionability

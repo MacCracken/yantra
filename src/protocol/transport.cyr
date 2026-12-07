@@ -15,7 +15,9 @@
 # An element reference (`el`) is whatever the transport addresses elements by:
 # the selector itself for CDP, the W3C element id for WebDriver. `locate` makes
 # one attempt (no waiting); web.cyr owns the auto-wait loop. `check` answers one
-# _YANTRA_CK_* (src/main.cyr) for a `_YANTRA_MODE_*`.
+# _YANTRA_CK_* (src/main.cyr) for a `_YANTRA_MODE_*`. Both say when waiting
+# cannot help (1.2.1): `check` answers _YANTRA_CK_DEAD or _YANTRA_CK_BADSEL, and
+# `locate` returns the negated answer, so the wait stops at once.
 #
 # No `include` directives (bundle-safe). Follows cdp.cyr and webdriver.cyr in
 # the `[lib] modules` order, ahead of web.cyr and mobile.cyr.
@@ -25,7 +27,7 @@ trait Transport {
     fn url(self): i64;                    # current URL cstr, or 0
     fn eval_str(self, js): i64;           # a bare JS expression's string value, or 0
     fn eval_bool(self, js): i64;          # a bare JS expression's truth, 1/0
-    fn locate(self, sel): i64;            # an element reference, or 0
+    fn locate(self, sel): i64;            # an element reference, 0, or 0 - a fatal _YANTRA_CK_*
     fn check(self, el, mode): i64;        # one _YANTRA_CK_* answer for `el` under `mode`
     fn click(self, el): i64;              # 1 on success
     fn send_keys(self, el, text): i64;    # 1 on success
@@ -62,33 +64,30 @@ fn _yantra_t(session): dyn Transport {
 
 # ── CDP ────────────
 # The element reference is the selector: `locate` costs no round trip, and
-# `check` answers _YANTRA_CK_NONE when nothing matches.
+# `check` answers _YANTRA_CK_NONE when nothing matches (or DEAD / BADSEL).
 impl Transport for YantraCdp {
     fn navigate(self, url): i64 { return cdp_navigate(self, url); }
     fn url(self): i64 { return cdp_eval_str(self, "location.href"); }
     fn eval_str(self, js): i64 { return cdp_eval_str(self, js); }
     fn eval_bool(self, js): i64 { return cdp_eval_bool(self, js); }
     fn locate(self, sel): i64 { return sel; }
-    fn check(self, el, mode): i64 { return cdp_eval_int(self, _cdp_js_check(el, mode)); }
-    fn click(self, el): i64 { return cdp_eval_bool(self, _cdp_js_click(el)); }
-    fn send_keys(self, el, text): i64 { return cdp_eval_bool(self, _cdp_js_type(el, text)); }
-    fn text(self, el): i64 { return cdp_eval_str(self, _cdp_js_text(el)); }
-    fn attr(self, el, name): i64 { return cdp_eval_str(self, _cdp_js_attr(el, name)); }
+    fn check(self, el, mode): i64 { return cdp_check(self, el, mode); }
+    fn click(self, el): i64 { return cdp_click(self, el); }
+    fn send_keys(self, el, text): i64 { return cdp_type(self, el, text); }
+    fn text(self, el): i64 { return cdp_text(self, el); }
+    fn attr(self, el, name): i64 { return cdp_attr(self, el, name); }
     fn close(self): i64 { return cdp_close(self); }
 }
 
 # ── WebDriver / Appium ────────────
 # The element reference is the W3C element id from `locate` (one find). The
-# handle's `mobile` flag picks the locator dialect.
+# handle's platform picks the locator dialect.
 impl Transport for YantraWd {
     fn navigate(self, url): i64 { return wd_navigate(self, url); }
     fn url(self): i64 { return wd_url(self); }
     fn eval_str(self, js): i64 { return wd_eval_str(self, js); }
     fn eval_bool(self, js): i64 { return wd_eval_bool(self, js); }
-    fn locate(self, sel): i64 {
-        var m = wd_is_mobile(self);
-        return wd_find(self, _wd_sel_using(sel, m), _wd_sel_value(sel, m));
-    }
+    fn locate(self, sel): i64 { return wd_locate(self, sel); }
     fn check(self, el, mode): i64 { return wd_check(self, el, mode); }
     fn click(self, el): i64 { return wd_click(self, el); }
     fn send_keys(self, el, text): i64 { return wd_send_keys(self, el, text); }

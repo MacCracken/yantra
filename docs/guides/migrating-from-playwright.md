@@ -42,7 +42,7 @@ etc.). That's the "own the transport, bring the target" trade.
 |------------|--------|
 | `await page.goto(url)` | `yantra_navigate(s, url)` |
 | `await page.click(sel)` | `yantra_click(s, sel)` |
-| `await page.fill(sel, text)` | `yantra_type(s, sel, text)` |
+| `await page.fill(sel, text)` | `yantra_type(s, sel, text)` (replaces the value, like `fill`) |
 | `await page.locator(sel).click()` | `yantra_click(s, sel)` |
 | `await page.click(sel, {force:true})` | `yantra_click_now(s, sel)` (no actionability wait) |
 | `page.url()` | `yantra_url(s)` |
@@ -61,8 +61,8 @@ Playwright's CSS/text/xpath engines map onto yantra's prefix scheme:
 | Playwright | yantra |
 |------------|--------|
 | `page.click("#id")` (CSS) | `yantra_click(s, "#id")` (CSS is the web default) |
-| `page.click("xpath=//button")` | `yantra_click(s, "/button")` (`/` → xpath) |
-| `page.getByText("Save")` | `yantra_click(s, "text:Save")` |
+| `page.click("xpath=//button")` | `yantra_click(s, "//button")` (a leading `/` makes it XPath; the `/` is kept, so the whole string is the XPath) |
+| `page.getByText("Save").click()` | `yantra_click(s, "text:Save")` — the first element whose own text contains `Save`. A case-sensitive substring, where `getByText` ignores case |
 | `page.getByTestId(...)` | use the CSS attribute selector, e.g. `[data-testid=…]` |
 
 ## Assertions

@@ -12,10 +12,16 @@ write `sleep`s:
 
 ```cyrius
 var s = yantra_web_open("chromium");
-yantra_navigate(s, url);          # waits for document.readyState
+yantra_navigate(s, url);          # waits for the page to finish loading
 yantra_click(s, "#submit");       # waits until #submit is clickable, then clicks
-yantra_type(s, "#name", "alice"); # waits until #name is typeable, then types
+yantra_type(s, "#name", "alice"); # waits until #name is typeable, then replaces its value
 ```
+
+`yantra_navigate` returns 0 with `YANTRA_ERR_NAV` when the navigation fails (a
+refused or invalid URL) or the page has not finished loading after 30 s.
+`yantra_type` replaces the field's value on every backend, like Playwright's
+`fill`. A JS dialog (`alert`, `confirm`, `prompt`) is dismissed, as WebDriver's
+default does; a `beforeunload` prompt is accepted.
 
 What each verb waits for (since 1.2.0;
 [ADR 0003](../adr/0003-auto-wait-means-actionability.md)):
@@ -34,6 +40,14 @@ The wait gives up after **5 seconds**, and the error says why:
 - `YANTRA_ERR_NOT_ACTIONABLE` — something matched but never became actionable.
   `yantra_last_error_str()` names the reason: `hidden`, `disabled`, `readonly`,
   `still moving`, or `covered by another element`.
+
+It stops at once, without waiting out the 5 seconds, when waiting cannot help:
+- `YANTRA_ERR_CONNECT` — the browser, driver or session is gone (a closed
+  session, a crashed driver, a lost connection);
+- `YANTRA_ERR_ACTION` with "invalid selector" — the selector does not parse.
+
+If the page changes between the check and the action (the element is replaced
+or covered just then), the verb waits again rather than failing.
 
 When you genuinely want no-wait semantics (asserting something is *already*
 absent, testing a race, clicking an element a user couldn't), use the explicit
@@ -68,25 +82,32 @@ Tune the open/connect retry (driver still starting, connection reset) with
 
 Selectors are plain strings. A small, kind-aware prefix scheme maps to the right
 underlying strategy — the same string works across web and mobile where it makes
-sense:
+sense. Every browser backend (Chromium over CDP and the WebDriver browsers) reads
+a selector the same way:
 
-| Prefix | Strategy | Web | Mobile |
-|--------|----------|-----|--------|
-| `@id/<v>` | id | element id | Android resource-id |
-| `~<v>` | accessibility id | — | iOS a11y label / Android content-desc |
-| `/<xpath>` | xpath | xpath | xpath |
-| `text:<v>` | text match | xpath `contains(text(), …)` | `-android uiautomator` |
-| *(anything else)* | default | CSS selector | id |
+| Selector | Web (every browser) | Mobile (Appium) |
+|----------|---------------------|-----------------|
+| `@id/<v>` | the element whose `id` is `<v>` | Appium's `id` locator: an Android resource-id; on iOS, XCUITest's element id |
+| `~<v>` | — (mobile only) | accessibility id: iOS accessibility id / Android content-desc |
+| `/…` | XPath: the whole string as written, leading `/` included | XPath, the same way |
+| `text:<v>` | the first element in `<body>` (not a `script`, `style` or `noscript`) with a text node of its own that contains `<v>`. A case-sensitive substring match; quotes in `<v>` are fine | an element whose text is exactly `<v>` (Android: `UiSelector().text`; iOS: its label, name or value equals `<v>`) |
+| *(anything else)* | CSS selector | the same `id` locator as `@id/` |
+
+"A text node of its own" means the text sits directly in that element: on
+`<button><span>Save</span></button>`, `text:Save` finds the `<span>`.
 
 Examples:
 
 ```cyrius
-yantra_click(s, "#submit");            # CSS (web default)
-yantra_click(s, "button[type=submit]"); # CSS
-yantra_click(s, "/html/body/button");  # xpath
-yantra_tap(m, "~Add");                 # iOS accessibility id / Android content-desc
-yantra_tap(m, "@id/com.app:id/ok");    # Android resource-id
-yantra_tap(m, "text:Settings");        # visible-text match
+yantra_click(s, "#submit");              # CSS (web default)
+yantra_click(s, "button[type=submit]");  # CSS
+yantra_click(s, "/html/body/button");    # XPath, as written
+yantra_click(s, "//button[@name='go']"); # XPath, as written
+yantra_click(s, "@id/submit");           # the element whose id is "submit"
+yantra_click(s, "text:Sign in");         # first element whose own text contains "Sign in"
+yantra_tap(m, "~Add");                   # iOS accessibility id / Android content-desc
+yantra_tap(m, "@id/com.app:id/ok");      # Android resource-id
+yantra_tap(m, "text:Settings");          # an element whose text is exactly "Settings"
 ```
 
 ## Sharing a session across steps
@@ -121,7 +142,10 @@ Verbs return `0` on failure rather than aborting. After a `0`, ask what went
 wrong:
 
 - `yantra_last_error()` — a numeric code: `YANTRA_ERR_NULL`, `_BROWSER`,
-  `_CONNECT`, `_SESSION`, `_NAV`, `_NO_ELEMENT`, `_ACTION`.
+  `_CONNECT`, `_SESSION`, `_NAV`, `_NO_ELEMENT`, `_ACTION`, `_VERIFY`,
+  `_NOT_ACTIONABLE`. Opening a session tells `_CONNECT` (the driver could not be
+  reached; retried) from `_SESSION` (it answered without a session — the message
+  carries its reason).
 - `yantra_last_error_str()` — a human-readable message.
 
 ```cyrius

@@ -1,0 +1,310 @@
+# tests/protocol.tcyr — the 1.2.1 protocol-layer pieces, offline (no browser or
+# driver needed). Runs anywhere (CI-safe).
+#
+# What it pins:
+#   - CDP: the exact escaped size (_cdp_esc_len) matches what _cdp_b_esc writes,
+#     so the right-sized command buffers can never be overrun; a reply's id is
+#     read from the raw frame (a reply bayan cannot parse still ends its wait);
+#     discovery picks the page target and passes over a non-string field.
+#   - JS wrapping for eval: a trailing `;` or `// comment` survives.
+#   - WebDriver: how a reply reads (value, string, int, element id) and how a
+#     failure is classified — no such element waits on, a dead driver or a
+#     gone session or a refused selector ends the wait; the base URL refuses a
+#     port it cannot hold; percent-encoding of an attribute name; which open
+#     failures are retried and what error they report.
+# The WebDriver replies are built with sandhi's own response constructor
+# (`_sandhi_resp_new`), the struct `sandhi_http_*_opts` hands back.
+#
+# MUTATIONS (run when written, each fails the rows named):
+#   - _cdp_esc_len counting a control byte as 1: "the size pass counts a control
+#     byte as six";
+#   - _wd_fail_ck treating every failure as NONE (1.2.0): the four "… ends the
+#     wait" rows;
+#   - wd_last_fail_retryable answering 1 for any stage (1.2.0's retry): "a
+#     refused session is not retried" and "a timed-out POST is not retried".
+
+include "lib/net.cyr"
+include "lib/mmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/dynlib.cyr"
+include "lib/fdlopen.cyr"
+include "lib/bayan.cyr"
+include "lib/hashmap.cyr"
+include "lib/tls.cyr"
+include "lib/ws.cyr"
+include "lib/sakshi.cyr"
+include "lib/sandhi.cyr"
+include "src/main.cyr"
+include "src/runtime.cyr"
+include "src/security.cyr"
+include "src/protocol/cdp.cyr"
+include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
+include "src/web.cyr"
+include "src/mobile.cyr"
+
+# A W3C reply with `status` and `body` (a JSON cstr), or a transport failure
+# when `err` is not 0.
+fn reply(status, body, err): i64 {
+    var n = 0;
+    if (body != 0) { n = strlen(body); }
+    return _sandhi_resp_new(status, body, n, 0, err);
+}
+
+fn case_cdp_escaping(): i64 {
+    var src = alloc(16);
+    store8(src, 97);        # a
+    store8(src + 1, 34);    # "
+    store8(src + 2, 27);    # ESC
+    store8(src + 3, 10);    # LF
+    store8(src + 4, 195);   # UTF-8 lead byte
+    store8(src + 5, 169);
+    store8(src + 6, 0);
+    var buf = alloc(64);
+    var w = _cdp_b_esc(buf, 0, src);
+    assert_eq(_cdp_esc_len(src), w, "the size pass matches what the escaper writes");
+    assert_eq(_cdp_esc_len(src), 1 + 2 + 6 + 2 + 2, "the size pass counts a control byte as six");
+    var cmd = _cdp_cmd_eval(default_alloc(), 7, src);
+    assert(strstr(cmd, "\\u001b") >= 0, "an eval command escapes ESC");
+    assert(strstr(cmd, "\"awaitPromise\":true}}") >= 0, "an eval command is complete");
+    assert_eq(_cdp_cmd_eval(default_alloc(), 7, 0), 0, "an eval of no script is no command");
+    return 0;
+}
+
+fn case_cdp_frames(): i64 {
+    assert_eq(_cdp_raw_id("{\"id\":42,\"result\":{}}"), 42, "a reply's id is read from the raw frame");
+    assert_eq(_cdp_raw_id("{\"method\":\"Page.loadEventFired\"}"), 0 - 1, "an event has no id");
+    assert_eq(_cdp_raw_id("{\"id\":x}"), 0 - 1, "an id with no digits is none");
+    var a = default_alloc();
+    var dj = "{\"method\":\"Page.javascriptDialogOpening\",\"params\":{\"type\":\"confirm\"}}";
+    var v = json_v_parse_buf(dj, strlen(dj));
+    assert_eq(_cdp_is_dialog(v), 1, "a dialog event is recognised");
+    var lj = "{\"method\":\"Page.loadEventFired\",\"params\":{}}";
+    var v2 = json_v_parse_buf(lj, strlen(lj));
+    assert_eq(_cdp_is_dialog(v2), 0, "another event is not a dialog");
+    assert_eq(_cdp_jstr_is(json_v_parse_buf("\"ab\"", 4), "ab"), 1, "a JSON string compares equal");
+    assert_eq(_cdp_jstr_is(json_v_parse_buf("\"abc\"", 5), "ab"), 0, "a longer JSON string does not");
+    assert_eq(_cdp_jstr_is(json_v_parse_buf("12", 2), "12"), 0, "a number is not a string");
+    var d = _cdp_cmd_dialog(a, 3, 0);
+    assert(strstr(d, "\"accept\":false}}") >= 0, "a dialog is dismissed");
+    var d2 = _cdp_cmd_dialog(a, 3, 1);
+    assert(strstr(d2, "\"accept\":true}}") >= 0, "a beforeunload prompt is accepted");
+    return 0;
+}
+
+fn case_cdp_discovery(): i64 {
+    var j = alloc(256);
+    var o = _cdp_b_cstr(j, 0, "[{\"type\":\"service_worker\",\"webSocketDebuggerUrl\":\"ws://h:1/sw\"},");
+    o = _cdp_b_cstr(j, o, "{\"type\":\"page\",\"webSocketDebuggerUrl\":\"ws://h:1/devtools/page/P\"}]");
+    store8(j + o, 0);
+    assert_streq(_cdp_find_page_ws(json_v_parse_buf(j, strlen(j))), "ws://h:1/devtools/page/P",
+        "discovery picks the page target");
+    var j2 = "[{\"type\":3,\"webSocketDebuggerUrl\":\"ws://h:1/x\"}]";
+    assert_streq(_cdp_find_page_ws(json_v_parse_buf(j2, strlen(j2))), "ws://h:1/x",
+        "a non-string type is passed over, and the first URL is the fallback");
+    var j3 = "[{\"type\":\"page\",\"webSocketDebuggerUrl\":7}]";
+    assert_eq(_cdp_find_page_ws(json_v_parse_buf(j3, strlen(j3))), 0, "a non-string URL is no URL");
+    assert_streq(_cdp_ws_path("ws://h:1/devtools/page/X"), "/devtools/page/X", "the WS path is after the host");
+    assert_streq(_cdp_ws_path("ws://h:1"), "/", "a URL with no path asks for /");
+    return 0;
+}
+
+fn case_js_wrap(): i64 {
+    var a = default_alloc();
+    assert_streq(_yantra_js_wrap(a, "return (", "x", ");"), "return (\nx\n);",
+        "an expression is wrapped on its own line");
+    assert_streq(_yantra_js_wrap(a, "return (", "x; \n", ");"), "return (\nx\n);",
+        "a trailing ; and whitespace come off");
+    assert_streq(_yantra_js_wrap(a, "return (", "x // note", ");"), "return (\nx // note\n);",
+        "a trailing comment ends at its own newline");
+    return 0;
+}
+
+fn case_wd_replies(): i64 {
+    var a = default_alloc();
+    var ok = reply(200, "{\"value\":\"a\\nb\"}", 0);
+    assert_eq(_wd_ok(ok), 1, "a 200 reply is ok");
+    assert_streq(_wd_value_str(a, ok), "a\nb", "a string value is decoded");
+    assert_eq(_wd_value_str(a, reply(200, "{\"value\":null}", 0)), 0, "a null value is 0");
+    assert_eq(_wd_value_int(a, reply(200, "{\"value\":true}", 0)), 1, "true is 1");
+    assert_eq(_wd_value_int(a, reply(200, "{\"value\":6}", 0)), 6, "an int is itself");
+    var el = reply(200, "{\"value\":{\"element-6066-11e4-a52e-4f735466cecf\":\"f.1\\/2\"}}", 0);
+    assert_streq(_wd_elem_id(a, el), "f.1/2", "an element id is decoded under the W3C key");
+    var legacy = reply(200, "{\"value\":{\"ELEMENT\":\"7\"}}", 0);
+    assert_streq(_wd_elem_id(a, legacy), "7", "an older Appium's ELEMENT key is read");
+    assert_eq(_wd_ok(reply(404, "{\"value\":{\"error\":\"no such element\"}}", 0)), 0, "a 404 is not ok");
+    assert_eq(_wd_value_str(a, reply(500, "{\"value\":\"x\"}", 0)), 0, "a failed reply has no value");
+    return 0;
+}
+
+fn case_wd_failures(): i64 {
+    var a = default_alloc();
+    var nse = reply(404, "{\"value\":{\"error\":\"no such element\",\"message\":\"m\"}}", 0);
+    assert_eq(_wd_fail_ck(a, nse, 1), _YANTRA_CK_NONE, "no such element waits on");
+    var stale = reply(404, "{\"value\":{\"error\":\"stale element reference\"}}", 0);
+    assert_eq(_wd_fail_ck(a, stale, 0), _YANTRA_CK_NONE, "a stale element waits on (it is located again)");
+    var gone = reply(404, "{\"value\":{\"error\":\"invalid session id\"}}", 0);
+    assert_eq(_wd_fail_ck(a, gone, 0), _YANTRA_CK_DEAD, "a gone session ends the wait");
+    assert_eq(_wd_fail_ck(a, reply(0, 0, SANDHI_ERR_CONNECT), 1), _YANTRA_CK_DEAD,
+        "a refused connection ends the wait");
+    assert_eq(_wd_fail_ck(a, reply(0, 0, SANDHI_ERR_TIMEOUT), 1), _YANTRA_CK_DEAD, "a timed-out call ends the wait");
+    var badsel = reply(400, "{\"value\":{\"error\":\"invalid selector\"}}", 0);
+    assert_eq(_wd_fail_ck(a, badsel, 1), _YANTRA_CK_BADSEL, "a refused selector ends the wait");
+    var badarg = reply(400, "{\"value\":{\"error\":\"invalid argument\"}}", 0);
+    assert_eq(_wd_fail_ck(a, badarg, 1), _YANTRA_CK_BADSEL, "a refused locator ends a find");
+    assert_eq(_wd_fail_ck(a, badarg, 0), _YANTRA_CK_NONE, "invalid argument outside a find is not a selector");
+    assert_eq(_wd_fail_ck(a, 0, 0), _YANTRA_CK_DEAD, "no reply at all ends the wait");
+    return 0;
+}
+
+fn case_wd_open_failures(): i64 {
+    _wd_dbg_stage = 1;
+    _wd_dbg_errkind = 0;
+    assert_eq(wd_last_fail_retryable(), 1, "no response: retried");
+    assert_eq(wd_last_fail_code(), YANTRA_ERR_CONNECT, "no response: CONNECT");
+    _wd_dbg_stage = 2;
+    _wd_dbg_errkind = SANDHI_ERR_CONNECT;
+    assert_eq(wd_last_fail_retryable(), 1, "a refused connection: retried");
+    _wd_dbg_errkind = SANDHI_ERR_DISCOVERY;
+    assert_eq(wd_last_fail_retryable(), 1, "a name that did not resolve: retried");
+    assert_eq(wd_last_fail_code(), YANTRA_ERR_CONNECT, "a name that did not resolve: CONNECT");
+    _wd_dbg_errkind = SANDHI_ERR_TLS;
+    assert_eq(wd_last_fail_retryable(), 0, "a TLS failure is not retried");
+    assert_eq(wd_last_fail_code(), YANTRA_ERR_CONNECT, "a TLS failure: CONNECT (the driver was not reached)");
+    _wd_dbg_errkind = SANDHI_ERR_TIMEOUT;
+    assert_eq(wd_last_fail_retryable(), 0, "a timed-out POST is not retried");
+    assert_eq(wd_last_fail_code(), YANTRA_ERR_SESSION, "a timed-out POST: SESSION");
+    _wd_dbg_stage = 3;
+    _wd_dbg_errkind = 0;
+    _wd_dbg_status = 500;
+    assert_eq(wd_last_fail_retryable(), 0, "a refused session is not retried");
+    assert_eq(wd_last_fail_code(), YANTRA_ERR_SESSION, "a refused session: SESSION");
+    assert(strstr(wd_last_fail_msg("open failed"), "open failed (stage=3 errkind=0/") >= 0,
+        "the message carries the stage");
+    assert(strstr(wd_last_fail_msg("open failed"), "status=500)") >= 0, "the message carries the status");
+    var rj = "{\"value\":{\"error\":\"session not created\",\"message\":\"no\\u001bdevice\"}}";
+    assert_streq(_wd_reason(json_v_parse_buf(rj, strlen(rj))), "no?device",
+        "the driver's reason is kept, with control bytes replaced");
+    var ej = "{\"value\":{\"error\":\"session not created\"}}";
+    assert_streq(_wd_reason(json_v_parse_buf(ej, strlen(ej))), "session not created",
+        "the error code stands in for a missing message");
+    _wd_dbg_msg = "bad caps";
+    assert(strstr(wd_last_fail_msg("open failed"), "status=500): bad caps") >= 0, "the message ends with the reason");
+    _wd_dbg_msg = 0;
+    _wd_dbg_stage = 6;
+    assert_eq(wd_last_fail_code(), YANTRA_ERR_VERIFY, "a pin that would not register: VERIFY");
+    _wd_dbg_stage = 7;
+    assert_eq(wd_last_fail_retryable(), 0, "no usable endpoint is not retried");
+    assert_eq(wd_last_fail_code(), YANTRA_ERR_CONNECT, "no usable endpoint: CONNECT");
+    assert_eq(wd_connect_timeout(70000, "{}", 1000), 0, "a port past 65535 does not open");
+    assert_eq(wd_last_fail_stage(), 7, "a port past 65535: stage 7, not retried");
+    _wd_dbg_stage = 0;
+    return 0;
+}
+
+fn case_wd_bodies(): i64 {
+    var a = default_alloc();
+    assert_streq(_wd_body(a, "url", "http://x/?a=\"b\"", 0, 0, 0), "{\"url\":\"http://x/?a=\\\"b\\\"\"}",
+        "a one-key body escapes its value");
+    assert_streq(_wd_body(a, "using", "xpath", "value", "//a[@b='c\"']", 0),
+        "{\"using\":\"xpath\",\"value\":\"//a[@b='c\\\"']\"}", "a two-key body escapes both values");
+    assert_streq(_wd_body(a, "script", "return 1;", "args", "[1,\"x\"]", 1),
+        "{\"script\":\"return 1;\",\"args\":[1,\"x\"]}", "a raw second value is written as is");
+    _wd_fake_handle();
+    var b0 = alloc_used();
+    for (var i = 0; i < 50; i = i + 1) {
+        var ar = _wd_begin(_wd_fake_handle());
+        _wd_body(ar, "using", "css selector", "value", "#an-element", 0);
+    }
+    assert(alloc_used() - b0 < 50 * 512, "a body built in a session arena leaves the global heap alone");
+    return 0;
+}
+
+# A wd handle with no session, for its arena alone.
+var _wd_fake = 0;
+fn _wd_fake_handle(): i64 {
+    if (_wd_fake == 0) { _wd_fake = wd_handle_new("http://127.0.0.1:1", "s"); }
+    return _wd_fake;
+}
+
+fn case_cdp_truthy_and_http(): i64 {
+    assert_eq(_cdp_truthy(0), 0, "no remote object is false");
+    var t1 = "{\"type\":\"number\",\"value\":3}";
+    assert_eq(_cdp_truthy(json_v_parse_buf(t1, strlen(t1))), 1, "3 is true");
+    var t2 = "{\"type\":\"number\",\"value\":0}";
+    assert_eq(_cdp_truthy(json_v_parse_buf(t2, strlen(t2))), 0, "0 is false");
+    var t3 = "{\"type\":\"string\",\"value\":\"\"}";
+    assert_eq(_cdp_truthy(json_v_parse_buf(t3, strlen(t3))), 0, "an empty string is false");
+    var t4 = "{\"type\":\"object\",\"value\":{}}";
+    assert_eq(_cdp_truthy(json_v_parse_buf(t4, strlen(t4))), 1, "an object is true");
+    var t5 = "{\"type\":\"object\",\"subtype\":\"null\",\"value\":null}";
+    assert_eq(_cdp_truthy(json_v_parse_buf(t5, strlen(t5))), 0, "null is false");
+    var t6 = "{\"type\":\"undefined\"}";
+    assert_eq(_cdp_truthy(json_v_parse_buf(t6, strlen(t6))), 0, "undefined is false");
+    var t7 = "{\"type\":\"number\",\"unserializableValue\":\"Infinity\"}";
+    assert_eq(_cdp_truthy(json_v_parse_buf(t7, strlen(t7))), 1, "Infinity is true");
+    var t8 = "{\"type\":\"number\",\"unserializableValue\":\"NaN\"}";
+    assert_eq(_cdp_truthy(json_v_parse_buf(t8, strlen(t8))), 0, "NaN is false");
+    var t9 = "{\"type\":\"number\",\"value\":0.5}";
+    assert_eq(_cdp_truthy(json_v_parse_buf(t9, strlen(t9))), 1, "0.5 is true");
+    var h = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\ncontent-LENGTH:  12\r\n\r\n{\"a\":1}";
+    var he = _cdp_http_body_at(h, strlen(h));
+    assert_eq(he, strlen(h) - 7, "the body starts after the blank line");
+    assert_eq(_cdp_http_clen(h, he), 12, "Content-Length is read, any case, spaces skipped");
+    var h2 = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+    assert_eq(_cdp_http_clen(h2, _cdp_http_body_at(h2, strlen(h2))), 0 - 1, "no Content-Length is -1");
+    assert_eq(_cdp_http_body_at("HTTP/1.1 200 OK\r\nX: y\r\n", 25), 0, "headers not all in yet");
+    return 0;
+}
+
+fn case_wd_urls(): i64 {
+    _wd_set_endpoint("127.0.0.1", 0, 0);
+    assert_streq(_wd_base_url(9515), "http://127.0.0.1:9515", "the default base URL");
+    assert_eq(_wd_base_url(0), 0, "port 0 is refused");
+    assert_eq(_wd_base_url(65536), 0, "a port past 65535 is refused");
+    assert_eq(_wd_base_url(0 - 1), 0, "a negative port is refused");
+    _wd_set_endpoint(0, 0, 0);
+    assert_eq(_wd_base_url(4444), 0, "no host is refused");
+    _wd_set_endpoint("127.0.0.1", 0, 0);
+    var b = alloc(64);
+    var o = _wd_b_pct(b, 0, "data-a?b c");
+    store8(b + o, 0);
+    assert_streq(b, "data-a%3fb%20c", "an attribute name is percent-encoded");
+    assert(_wd_check_script(1) == _wd_check_script(1), "the check script is built once per mode");
+    assert(strstr(_wd_check_script(2), ")(arguments[0],2);") >= 0, "the check script carries its mode");
+    assert_eq(_wd_check_script(9), 0, "an unknown mode has no script");
+    return 0;
+}
+
+fn case_setters_copy(): i64 {
+    var host = alloc(32);
+    memcpy(host, "grid.example", 13);
+    yantra_web_set_host(host);
+    store8(host, 120);    # the caller reuses its buffer
+    assert_streq(yantra_web_host(), "grid.example", "the web host is a copy");
+    yantra_web_set_host(0);
+    assert_streq(yantra_web_host(), "127.0.0.1", "a null web host restores the default");
+    yantra_mobile_set_host(0);
+    assert_streq(yantra_mobile_host(), "127.0.0.1", "a null mobile host restores the default");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    test_group("protocol");
+    case_cdp_escaping();
+    case_cdp_frames();
+    case_cdp_discovery();
+    case_js_wrap();
+    case_wd_replies();
+    case_wd_failures();
+    case_wd_open_failures();
+    case_wd_urls();
+    case_wd_bodies();
+    case_cdp_truthy_and_http();
+    case_setters_copy();
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);

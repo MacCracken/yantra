@@ -1,11 +1,55 @@
-# yantra test suite
-# Stdlib auto-included via cyrius.toml
+# tests/yantra.tcyr — the library's version, offline (no browser or driver).
+#
+# yantra_version() is a non-empty string equal to the first line of VERSION,
+# the version's source of truth. Through 1.0.2 the constant was not bumped with
+# VERSION (CHANGELOG [1.0.3]); this catches that on every CI run. VERSION is
+# read relative to the working directory, so run it from the repo root, as CI
+# does (the includes below need that too).
+
+include "lib/net.cyr"
+include "lib/mmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/dynlib.cyr"
+include "lib/fdlopen.cyr"
+include "lib/bayan.cyr"
+include "lib/hashmap.cyr"
+include "lib/tls.cyr"
+include "lib/ws.cyr"
+include "lib/sakshi.cyr"
+include "lib/sandhi.cyr"
+include "src/main.cyr"
+include "src/runtime.cyr"
+include "src/security.cyr"
+include "src/protocol/cdp.cyr"
+include "src/protocol/webdriver.cyr"
+include "src/protocol/transport.cyr"
+include "src/web.cyr"
+include "src/mobile.cyr"
 
 fn main() {
     alloc_init();
-    test_group("smoke");
-    assert(1, "true is true");
-    assert_eq(1 + 1, 2, "math works");
+    test_group("version");
+
+    var v = yantra_version();
+    assert_nonnull(v, "yantra_version() is non-null");
+    if (v == 0) { return assert_summary(); }
+    assert(strlen(v) > 0, "yantra_version() is non-empty");
+
+    var n = 0;
+    var file = file_read_whole("VERSION", &n);
+    assert_nonnull(file, "VERSION reads (run from the repo root)");
+    if (file == 0) { return assert_summary(); }
+
+    # The first line: up to the first space, tab, CR or LF, or the end.
+    var i = 0;
+    while (i < n) {
+        if ((load8(file + i) & 255) <= 32) { break; }
+        i = i + 1;
+    }
+    store8(file + i, 0);
+    assert(i > 0, "VERSION's first line is non-empty");
+    assert_streq(v, file, "yantra_version() == VERSION");
+
     return assert_summary();
 }
 

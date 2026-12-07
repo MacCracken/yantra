@@ -18,11 +18,33 @@
 #
 # These are the low-level gate. The web/mobile surfaces wrap them in
 # yantra_web_set_tls_pin_ed25519 / yantra_mobile_set_tls_pin_* (0.8.2), which on
-# a good signature switch the endpoint to HTTPS and register the returned policy
-# via sandhi's endpoint-keyed registry (sandhi_rpc_set_default_tls_policy, sandhi
-# 1.6.3) so every per-action call enforces it. Plain-HTTP/localhost endpoints
-# ignore the policy, so localhost sessions are unaffected. Tested in
-# tests/m8.tcyr; see docs/audit/2026-06-15-audit.md F-2.
+# a good signature switch the endpoint to HTTPS; the open path then puts the
+# policy on every call's options and registers it in sandhi's endpoint-keyed
+# registry (sandhi_rpc_set_default_tls_policy, sandhi 1.6.3) for the session's
+# DELETE. Plain-HTTP/localhost endpoints ignore the policy, so localhost
+# sessions are unaffected. Tested in tests/m8.tcyr; see
+# docs/audit/2026-06-15-audit.md F-2 and docs/audit/2026-12-06-audit.md.
+
+# 1 when `hex` is a SHA-256 digest in hex: 64 hex digits, optionally split by
+# ':' (sandhi compares the normalized form with the peer's SPKI SHA-256). Any
+# other pin, such as OkHttp's "sha256/BASE64=", can never match. 1.2.1: such a
+# pin was accepted, and every connection then failed. CHANGELOG [1.2.1]
+fn _yantra_pin_is_sha256(hex): i64 {
+    var n = 0;
+    var L = strlen(hex);
+    for (var i = 0; i < L; i = i + 1) {
+        var c = load8(hex + i);
+        if (c == 58) { continue; }
+        var ok = 0;
+        if (c >= 48 && c <= 57) { ok = 1; }
+        if (c >= 97 && c <= 102) { ok = 1; }
+        if (c >= 65 && c <= 70) { ok = 1; }
+        if (ok == 0) { return 0; }
+        n = n + 1;
+    }
+    if (n != 64) { return 0; }
+    return 1;
+}
 
 # Verify an Ed25519-signed SPKI cert-pin; return a sandhi pinned TLS policy or 0.
 fn yantra_tls_pin_verify_ed25519(spki_hex, ed_sig, ed_pk): i64 {
@@ -30,6 +52,10 @@ fn yantra_tls_pin_verify_ed25519(spki_hex, ed_sig, ed_pk): i64 {
     if (spki_hex == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null spki pin"); return 0; }
     if (ed_sig == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null pin signature"); return 0; }
     if (ed_pk == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null signer key"); return 0; }
+    if (_yantra_pin_is_sha256(spki_hex) == 0) {
+        _yantra_set_err(YANTRA_ERR_VERIFY, "pin is not a SHA-256 hex digest");
+        return 0;
+    }
     var ok = sigil_verify_hybrid(spki_hex, strlen(spki_hex), ed_sig, ed_pk, 0, 0, SIG_ALG_ED25519);
     if (ok != 1) { _yantra_set_err(YANTRA_ERR_VERIFY, "sigil pin signature did not verify"); return 0; }
     return sandhi_tls_policy_new_pinned(spki_hex);
@@ -41,6 +67,10 @@ fn yantra_tls_pin_verify_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk): i
     if (spki_hex == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null spki pin"); return 0; }
     if (ed_sig == 0 || ed_pk == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null ed25519 sig/key"); return 0; }
     if (mldsa_sig == 0 || mldsa_pk == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null ml-dsa sig/key"); return 0; }
+    if (_yantra_pin_is_sha256(spki_hex) == 0) {
+        _yantra_set_err(YANTRA_ERR_VERIFY, "pin is not a SHA-256 hex digest");
+        return 0;
+    }
     var ok = sigil_verify_hybrid(spki_hex, strlen(spki_hex), ed_sig, ed_pk, mldsa_sig, mldsa_pk, SIG_ALG_HYBRID);
     if (ok != 1) { _yantra_set_err(YANTRA_ERR_VERIFY, "sigil hybrid pin signature did not verify"); return 0; }
     return sandhi_tls_policy_new_pinned(spki_hex);

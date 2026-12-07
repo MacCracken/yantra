@@ -1,35 +1,78 @@
-# src/protocol/webdriver.cyr — W3C WebDriver backend, on sandhi's RPC layer.
+# src/protocol/webdriver.cyr — W3C WebDriver backend, on sandhi's HTTP client.
 #
-# The M2 backend (Firefox via geckodriver, WebKit via webkitwebdriver, Chrome
-# via chromedriver). As of 0.4.0 this is a thin adapter over the stdlib
-# `sandhi` WebDriver dialect (`sandhi_wd_*`) — sandhi 1.4.1 fixed the
-# `Connection: close` read path that previously hung against chromium-family
-# servers (sandhi `docs/issues/2026-06-03-...`; the in-tree HTTP client this
-# replaced is recorded in yantra `docs/architecture/002`). sandhi owns the
-# HTTP/1.1+2 transport, TLS, retries, and pooling; yantra owns the verb shape.
+# The M2 backend (Chrome via chromedriver, Firefox via geckodriver, WebKit via
+# WebKitWebDriver, Safari via safaridriver), and the element path of every
+# Appium session (mobile.cyr). sandhi owns the HTTP/1.1+2 transport and TLS;
+# yantra owns the W3C request and response shapes: one request helper
+# (`_wd_get` / `_wd_post`) and bayan to read the replies.
+#
+# 1.2.1: the requests go through `sandhi_http_get_opts_a` / `_post_opts_a` with
+# options this module sets, not the `sandhi_wd_*` / `sandhi_rpc_call` forms,
+# which take none. Through 1.2.0 that meant no time limit on a call (a stalled
+# driver blocked the test for ever), a 256 KiB response cap (a large page
+# source or eval came back 0 with no error), a fresh 256 KiB receive buffer
+# from the never-freed heap on every call, and a POST /session that skipped the
+# endpoint's TLS pin. sandhi 1.4.1's `Connection: close` fix still applies
+# (docs/architecture/002). CHANGELOG [1.2.1]
 #
 # Carries NO `include` directives (bundle-safe — see cdp.cyr header). Reuses
-# the small builders from cdp.cyr (_cdp_b_cstr / _cdp_b_int), which precede it
-# in the [lib] modules order. References the stdlib `sandhi` symbols
-# (sandhi_wd_*, sandhi_rpc_*, sandhi_json_*) resolved by the consumer.
+# the builders from cdp.cyr (_cdp_b_*, _cdp_s2c, the selector translation and
+# the shared page check), which precede it in the [lib] modules order.
+# References the stdlib `sandhi` / `bayan` symbols resolved by the consumer.
 
-# wd handle (24 bytes): +0 base_url cstr, +8 session_id cstr, +16 mobile (1 for
-# an Appium session: it picks the locator dialect and the actionability check).
-struct YantraWd { base; sid; mobile; }
+# wd handle (48 bytes):
+#   +0   base URL cstr ("http://127.0.0.1:9515")
+#   +8   session id cstr
+#   +16  platform: 0 a browser, 1 Android, 2 iOS (picks the locator dialect
+#        and the actionability check)
+#   +24  arena: the Allocator for one call's bytes (request, reply, parse tree),
+#        reset as each call starts, so its chunks are reused
+#   +32  the endpoint's TLS pin policy, or 0
+#   +40  1 once closed
+struct YantraWd { base; sid; mobile; arena; policy; closed; }
+
+const _WD_WEB     = 0;
+const _WD_ANDROID = 1;
+const _WD_IOS     = 2;
+
+# Call budgets. A connect takes at most _WD_CONNECT_MS. A call that can wait on
+# a page load (navigate, click, send keys) gets _WD_LOAD_MS, past W3C's 300 s
+# page-load timeout; every other call _WD_CALL_MS, past W3C's 30 s script
+# timeout. Replies are capped at sandhi's default, or _WD_BIG_BYTES (CDP's
+# frame cap) for page source, scripts and text.
+const _WD_CONNECT_MS = 15000;
+const _WD_CALL_MS    = 60000;
+const _WD_LOAD_MS    = 330000;
+const _WD_OPEN_MS    = 120000;
+const _WD_SMALL_BYTES = 262144;
+const _WD_BIG_BYTES   = 16777216;
+const _WD_ARENA_BYTES = 327680;
 
 fn wd_base(wd): i64 { return load64(wd); }
 fn wd_session_id(wd): i64 { return load64(wd + 8); }
-fn wd_is_mobile(wd): i64 { return load64(wd + 16); }
-fn wd_set_mobile(wd, on): i64 { store64(wd + 16, on); return 0; }
+# 1 for an Appium session, 0 for a browser.
+fn wd_is_mobile(wd): i64 {
+    if (load64(wd + 16) == _WD_WEB) { return 0; }
+    return 1;
+}
+# _WD_WEB / _WD_ANDROID / _WD_IOS.
+fn wd_platform(wd): i64 { return load64(wd + 16); }
+fn wd_set_mobile(wd, platform): i64 { store64(wd + 16, platform); return 0; }
+fn wd_policy(wd): i64 { return load64(wd + 32); }
 
-# Build a wd handle from an already-opened (base_url, session_id). Used by the
-# mobile/Appium backend, which opens via Appium caps but then drives elements
-# through the shared WebDriver verbs.
+# Build a wd handle from an already-opened (base_url, session_id), with the
+# pin policy its endpoint was opened with.
 fn wd_handle_new(base, sid): i64 {
-    var wd = alloc(24);
+    var wd = alloc(48);
+    if (wd == 0) { return 0; }
+    var arena = arena_allocator_growable(_WD_ARENA_BYTES);
+    if (arena == 0) { return 0; }
     store64(wd, base);
     store64(wd + 8, sid);
-    store64(wd + 16, 0);
+    store64(wd + 16, _WD_WEB);
+    store64(wd + 24, arena);
+    store64(wd + 32, _wd_pin_policy);
+    store64(wd + 40, 0);
     return wd;
 }
 
@@ -48,10 +91,15 @@ fn _wd_set_endpoint(host, use_tls, policy): i64 {
     return 0;
 }
 
-# "http://<host>:<port>" — or "https://…" when TLS is on. sandhi_wd_* take a
-# base URL string. Default host/tls give "http://127.0.0.1:<port>" as before.
+# "http://<host>:<port>" — or "https://…" when TLS is on. Default host/tls give
+# "http://127.0.0.1:<port>" as before. 0 for a port outside 1..65535 or no
+# host. 1.2.1: the buffer had room for a 14-digit port; an out-of-range one
+# wrote past it. CHANGELOG [1.2.1]
 fn _wd_base_url(port): i64 {
-    var buf = alloc(strlen(_wd_host) + 24);
+    if (_wd_host == 0) { return 0; }
+    if (port < 1 || port > 65535) { return 0; }
+    var buf = alloc(strlen(_wd_host) + 32);
+    if (buf == 0) { return 0; }
     var o = 0;
     if (_wd_use_tls != 0) { o = _cdp_b_cstr(buf, 0, "https://"); }
     else                  { o = _cdp_b_cstr(buf, 0, "http://"); }
@@ -63,162 +111,156 @@ fn _wd_base_url(port): i64 {
     return buf;
 }
 
-# Register the verified pin policy (if any) for this base URL so every
-# per-action sandhi_wd_* / sandhi_ap_* call to the endpoint enforces it —
-# sandhi 1.6.3's endpoint-keyed default TLS-policy registry. No-op when no pin
-# is set; plain-HTTP/localhost URLs ignore the policy, so localhost is unchanged.
+# Register the verified pin policy (if any) for this base URL in sandhi's
+# endpoint-keyed registry (sandhi 1.6.3), which the session's DELETE goes
+# through. Every other call carries the policy on its own options. 1 when there
+# is no pin or it registered; 0 when the registry refused it (it holds 16
+# endpoints). 1.2.1: a refusal was ignored, so that endpoint's calls went out
+# unpinned; the open now fails instead. CHANGELOG [1.2.1]
 fn _wd_apply_pin(base): i64 {
-    if (_wd_pin_policy != 0) {
-        sandhi_rpc_set_default_tls_policy(base, _wd_pin_policy);
-    }
-    return 0;
+    if (_wd_pin_policy == 0) { return 1; }
+    if (sandhi_rpc_set_default_tls_policy(base, _wd_pin_policy) != SANDHI_OK) { return 0; }
+    return 1;
 }
 
-# Open a session against the driver on <port> with the given capabilities
-# JSON. Returns a wd handle (base_url, session_id) or 0 on failure.
-fn wd_connect(port, caps_json): i64 {
-    var base = _wd_base_url(port);
-    _wd_apply_pin(base);
-    var resp = sandhi_wd_new_session(base, caps_json);
-    if (sandhi_rpc_ok(resp) == 0) { return 0; }
-    var sid = sandhi_wd_extract_session_id(resp);
-    if (sid == 0) { return 0; }
-    return wd_handle_new(base, sid);
+# ── requests ────────────
+
+# Start a call on `wd`: drop the last call's bytes and return the allocator for
+# this one's. What a call hands back is copied out of it first (_cdp_s2c).
+fn _wd_begin(wd): i64 {
+    var a = load64(wd + 24);
+    reset_via(a);
+    return a;
 }
 
-# Diagnostics for the last wd_connect_timeout 0-return, so the failure is
-# explainable: a transport/timeout (stage 1/2) reads very differently from a
-# bad HTTP status (3) or a body/parse miss (4/5). stage: 0=ok, 1=resp null
-# (connect/transport), 2=sandhi err_kind, 3=status out of 2xx, 4=body null,
-# 5=no sessionId in body.
-var _wd_dbg_stage = 0;
-var _wd_dbg_errkind = 0;
-var _wd_dbg_status = 0;
-fn wd_last_fail_stage(): i64 { return _wd_dbg_stage; }
-fn wd_last_fail_errkind(): i64 { return _wd_dbg_errkind; }
-fn wd_last_fail_status(): i64 { return _wd_dbg_status; }
-
-# Open a session with an explicit (long) timeout. Mobile session creation —
-# Appium installing the UiAutomator2 server / building WebDriverAgent — can take
-# 60s+, which blows past sandhi's default RPC timeout (~30s). We POST /session
-# via `sandhi_http_post_opts` with a generous read/total budget and parse the
-# sessionId ourselves. Returns a wd handle (base, session_id) or 0.
-fn wd_connect_timeout(port, caps_json, total_ms): i64 {
-    var base = _wd_base_url(port);
-    _wd_apply_pin(base);
-    var url = alloc(strlen(base) + 16);
-    var o = _cdp_b_cstr(url, 0, base);
-    o = _cdp_b_cstr(url, o, "/session");
-    store8(url + o, 0);
-
-    var h = sandhi_headers_new();
-    sandhi_headers_set(h, "Content-Type", "application/json");
-    sandhi_headers_set(h, "Accept", "application/json");
-    var opts = sandhi_http_options_new();
-    # Bounded connect (localhost Appium/driver — 15s is plenty) + a read/total
-    # budget sized to the caller's session-open deadline (the iOS POST /session
-    # can take minutes while WebDriverAgent builds — see mobile.cyr).
-    # sandhi 1.6.2 (bundled in cyrius 6.2.x) Darwin-ported both the non-blocking
-    # connect path and SO_RCVTIMEO, closing cyrius issue
-    # 2026-06-06-sandhi-nonblocking-connect-not-darwin-ported. These timeouts now
-    # apply correctly on macOS, so yantra no longer forces a blocking connect via
-    # connect_ms=0 + unset total_ms (the 0.6.2 workaround).
-    sandhi_http_options_connect_ms(opts, 15000);
-    sandhi_http_options_read_ms(opts, total_ms);
-    sandhi_http_options_total_ms(opts, total_ms);
-
-    _wd_dbg_stage = 0;
-    _wd_dbg_errkind = 0;
-    _wd_dbg_status = 0;
-    var resp = sandhi_http_post_opts(url, h, caps_json, strlen(caps_json), opts);
-    if (resp == 0) { _wd_dbg_stage = 1; return 0; }
-    var ek = sandhi_http_err_kind(resp);
-    if (ek != 0) { _wd_dbg_stage = 2; _wd_dbg_errkind = ek; return 0; }
-    var st = sandhi_http_status(resp);
-    _wd_dbg_status = st;
-    if (st < 200) { _wd_dbg_stage = 3; return 0; }
-    if (st >= 300) { _wd_dbg_stage = 3; return 0; }
-    var body = sandhi_http_body(resp);
-    if (body == 0) { _wd_dbg_stage = 4; return 0; }
-    var sid = sandhi_json_get_string(body, "value.sessionId");
-    if (sid == 0) { sid = sandhi_json_get_string(body, "sessionId"); }
-    if (sid == 0) { _wd_dbg_stage = 5; return 0; }
-    return wd_handle_new(base, sid);
+# Request options: the call budget, a response cap, and the endpoint's pin.
+fn _wd_opts(a, policy, ms, bytes): i64 {
+    var o = sandhi_http_options_new_a(a);
+    if (o == 0) { return 0; }
+    sandhi_http_options_connect_ms(o, _WD_CONNECT_MS);
+    sandhi_http_options_read_ms(o, ms);
+    sandhi_http_options_total_ms(o, ms);
+    sandhi_http_options_max_response_bytes(o, bytes);
+    if (policy != 0) { sandhi_http_options_tls_policy(o, policy); }
+    return o;
 }
 
-# ── response values ────────────
-# A W3C response is {"value": ...}. `sandhi_json_get_string` hands back the raw
-# token at a path: a string's escapes stay undecoded (`a\nb`, `\"`, `\u00e9`)
-# and a JSON null comes back as the text "null". So values are read with
-# bayan's tree parser (the one cdp.cyr reads CDP replies with), and a string
-# verb gets 0 for anything that is not a JSON string. Through 1.1.0
-# yantra_eval_str, yantra_url and yantra_mobile_source returned the raw token
-# over WebDriver / Appium. CHANGELOG [1.2.0]
+fn _wd_headers(a, has_body): i64 {
+    var h = sandhi_headers_new_a(a);
+    if (h == 0) { return 0; }
+    if (has_body == 1) { sandhi_headers_set_a(a, h, "Content-Type", "application/json"); }
+    sandhi_headers_set_a(a, h, "Accept", "application/json");
+    return h;
+}
 
-# The response's "value" node (json_v), or 0 for a failed call or a body
-# without one.
-fn _wd_value(resp): i64 {
-    if (sandhi_rpc_ok(resp) == 0) { return 0; }
-    var body = sandhi_rpc_body(resp);
+# <base>/session/<sid><path>, in `a`.
+fn _wd_url(wd, a, path): i64 {
+    var base = wd_base(wd);
+    var sid = wd_session_id(wd);
+    var u = alloc_via(a, strlen(base) + strlen(sid) + strlen(path) + 16);
+    if (u == 0) { return 0; }
+    var o = _cdp_b_cstr(u, 0, base);
+    o = _cdp_b_cstr(u, o, "/session/");
+    o = _cdp_b_cstr(u, o, sid);
+    o = _cdp_b_cstr(u, o, path);
+    store8(u + o, 0);
+    return u;
+}
+
+# /element/<id><tail>, in `a`.
+fn _wd_el_path(a, elem, tail): i64 {
+    var p = alloc_via(a, strlen(elem) + strlen(tail) + 16);
+    if (p == 0) { return 0; }
+    var o = _cdp_b_cstr(p, 0, "/element/");
+    o = _cdp_b_cstr(p, o, elem);
+    o = _cdp_b_cstr(p, o, tail);
+    store8(p + o, 0);
+    return p;
+}
+
+# GET / POST <base>/session/<sid><path>: sandhi's HTTP response, in `a`, or 0.
+fn _wd_get(wd, a, path, ms, bytes): i64 {
+    if (path == 0) { return 0; }
+    var url = _wd_url(wd, a, path);
+    if (url == 0) { return 0; }
+    return sandhi_http_get_opts_a(a, url, _wd_headers(a, 0), _wd_opts(a, wd_policy(wd), ms, bytes));
+}
+fn _wd_post(wd, a, path, body, ms, bytes): i64 {
+    if (path == 0 || body == 0) { return 0; }
+    var url = _wd_url(wd, a, path);
+    if (url == 0) { return 0; }
+    var opts = _wd_opts(a, wd_policy(wd), ms, bytes);
+    return sandhi_http_post_opts_a(a, url, _wd_headers(a, 1), body, strlen(body), opts);
+}
+
+# ── responses ────────────
+# A W3C reply is {"value": …}; an error is {"value": {"error": "<code>", …}}
+# with a 4xx/5xx status. Values are read with bayan's tree parser:
+# `sandhi_json_get_string` hands back the raw token (escapes undecoded, a null
+# as the text "null"). CHANGELOG [1.2.0]
+
+# 1 when `hr` is a reply with no transport error and a 2xx status.
+fn _wd_ok(hr): i64 {
+    if (hr == 0) { return 0; }
+    if (sandhi_http_err_kind(hr) != SANDHI_OK) { return 0; }
+    var st = sandhi_http_status(hr);
+    if (st < 200 || st >= 300) { return 0; }
+    return 1;
+}
+
+# The reply body's "value" node (json_v, in `a`), or 0.
+fn _wd_body_value(a, hr): i64 {
+    var body = sandhi_http_body(hr);
     if (body == 0) { return 0; }
-    var root = json_v_parse_buf(body, sandhi_rpc_body_len(resp));
+    var root = bayan_json_v_parse_buf_a(a, body, sandhi_http_body_len(hr));
     if (root == 0) { return 0; }
     return bayan_json_v_obj_get_by_cstr(root, "value");
 }
 
-# The response's value as a decoded cstr when it is a JSON string, else 0.
-fn _wd_value_str(resp): i64 {
-    var v = _wd_value(resp);
-    if (v == 0 || !json_v_is_str(v)) { return 0; }
+# The value of a successful reply (json_v, in `a`), or 0.
+fn _wd_value(a, hr): i64 {
+    if (_wd_ok(hr) == 0) { return 0; }
+    return _wd_body_value(a, hr);
+}
+
+# A successful reply's value as a fresh cstr when it is a JSON string, else 0.
+fn _wd_value_str(a, hr): i64 {
+    var v = _wd_value(a, hr);
+    if (v == 0 || json_v_is_str(v) == 0) { return 0; }
     return _cdp_s2c(json_v_str(v));
 }
 
-# The response's value as an int: a JSON integer, 1/0 for true/false, else 0.
-fn _wd_value_int(resp): i64 {
-    var v = _wd_value(resp);
+# A successful reply's value as an int: a JSON integer, 1/0 for true/false,
+# else 0.
+fn _wd_value_int(a, hr): i64 {
+    var v = _wd_value(a, hr);
     if (v == 0) { return 0; }
-    if (json_v_is_int(v)) { return json_v_int(v); }
-    if (json_v_is_bool(v)) { return json_v_bool(v); }
+    if (json_v_is_int(v) == 1) { return json_v_int(v); }
+    if (json_v_is_bool(v) == 1) { return json_v_bool(v); }
     return 0;
 }
 
-# Navigate to url. Returns 1 on success.
-fn wd_navigate(wd, url): i64 {
-    return sandhi_rpc_ok(sandhi_wd_navigate_to(wd_base(wd), wd_session_id(wd), url));
-}
-
-# Current URL as a cstr, or 0.
-fn wd_url(wd): i64 {
-    return _wd_value_str(sandhi_wd_get_url(wd_base(wd), wd_session_id(wd)));
-}
-
-# Find the first element by strategy ("css selector" / "xpath" / ...).
-# Returns the element-id cstr or 0 if not found.
-fn wd_find(wd, using, value): i64 {
-    var resp = sandhi_wd_find_element(wd_base(wd), wd_session_id(wd), using, value);
-    if (sandhi_rpc_ok(resp) == 0) { return 0; }
-    return sandhi_wd_extract_element_id(resp);
-}
-
-# Click an element by id. Returns 1 on success.
-fn wd_click(wd, elem): i64 {
-    return sandhi_rpc_ok(sandhi_wd_element_click(wd_base(wd), wd_session_id(wd), elem));
-}
-
-# Send keys (type) into an element by id. Returns 1 on success.
-fn wd_send_keys(wd, elem, text): i64 {
-    return sandhi_rpc_ok(sandhi_wd_element_send_keys(wd_base(wd), wd_session_id(wd), elem, text));
-}
-
-# Execute a JS script (W3C /execute/sync); return the value as a cstr, or 0.
-fn wd_execute_str(wd, script): i64 {
-    return _wd_value_str(sandhi_wd_execute_script(wd_base(wd), wd_session_id(wd), script, "[]"));
-}
-
-# Execute a JS script; return the value as an int (callers coerce booleans to
-# 0/1 in the script so this reads cleanly).
-fn wd_execute_int(wd, script): i64 {
-    return _wd_value_int(sandhi_wd_execute_script(wd_base(wd), wd_session_id(wd), script, "[]"));
+# Why call `hr` failed, as a check answer:
+#   _YANTRA_CK_DEAD    the driver could not be reached or did not answer, or the
+#                      session is gone ("invalid session id")
+#   _YANTRA_CK_BADSEL  a find whose selector the driver refused ("invalid
+#                      selector", or "invalid argument" for a locator)
+#   _YANTRA_CK_NONE    anything else: no such element, a stale one, or an error
+#                      worth another try
+# Through 1.2.0 every failure read as "not found yet", so a dead driver or a bad
+# selector cost each verb its whole 5 s wait and reported NO_ELEMENT.
+# CHANGELOG [1.2.1]
+fn _wd_fail_ck(a, hr, finding): i64 {
+    if (hr == 0) { return _YANTRA_CK_DEAD; }
+    if (sandhi_http_err_kind(hr) != SANDHI_OK) { return _YANTRA_CK_DEAD; }
+    var v = _wd_body_value(a, hr);
+    var code = bayan_json_v_obj_get_by_cstr(v, "error");
+    if (_cdp_jstr_is(code, "invalid session id") == 1) { return _YANTRA_CK_DEAD; }
+    if (finding == 1) {
+        if (_cdp_jstr_is(code, "invalid selector") == 1) { return _YANTRA_CK_BADSEL; }
+        if (_cdp_jstr_is(code, "invalid argument") == 1) { return _YANTRA_CK_BADSEL; }
+    }
+    return _YANTRA_CK_NONE;
 }
 
 # The W3C web element identifier: the key a driver puts on an element reference
@@ -227,187 +269,543 @@ fn wd_execute_int(wd, script): i64 {
 # reaches the script as a plain object.
 const _WD_ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
 
-# W3C execute's `args` for one element: [{"<_WD_ELEMENT_KEY>": "<id>"}]. The id
-# is JSON-escaped (it is the driver's opaque string).
-fn _wd_elem_args(elem): i64 {
-    var buf = alloc(strlen(elem) * 6 + 64);
-    var o = _cdp_b_cstr(buf, 0, "[{\"");
-    o = _cdp_b_cstr(buf, o, _WD_ELEMENT_KEY);
-    o = _cdp_b_cstr(buf, o, "\":\"");
-    o = _cdp_b_esc(buf, o, elem);
-    o = _cdp_b_cstr(buf, o, "\"}]");
-    store8(buf + o, 0);
-    return buf;
+# The element id in a successful find reply, as a fresh cstr, or 0: the W3C key,
+# or the "ELEMENT" key older Appium servers send. Decoded by bayan (through
+# 1.2.0 it was the raw token).
+fn _wd_elem_id(a, hr): i64 {
+    var v = _wd_value(a, hr);
+    var id = bayan_json_v_obj_get_by_cstr(v, _WD_ELEMENT_KEY);
+    if (id == 0) { id = bayan_json_v_obj_get_by_cstr(v, "ELEMENT"); }
+    if (id == 0 || json_v_is_str(id) == 0) { return 0; }
+    return _cdp_s2c(json_v_str(id));
 }
 
-# Execute a JS script with the element as arguments[0]; the value as an int,
-# or -1 when the call failed (a stale element, say).
-fn wd_execute_on_int(wd, script, elem): i64 {
-    var resp = sandhi_wd_execute_script(wd_base(wd), wd_session_id(wd), script, _wd_elem_args(elem));
-    if (sandhi_rpc_ok(resp) == 0) { return 0 - 1; }
-    return _wd_value_int(resp);
+# ── session ────────────
+
+# Diagnostics for the last wd_connect / wd_connect_timeout 0-return, so the
+# failure is explainable: a transport/timeout (stage 1/2) reads very differently
+# from a bad HTTP status (3) or a body/parse miss (4/5). stage: 0=ok, 1=no
+# response or a bad endpoint, 2=sandhi err_kind, 3=status out of 2xx, 4=body
+# null, 5=no sessionId in body, 6=the TLS pin could not be registered, 7=no
+# usable endpoint (a port outside 1..65535, no host).
+var _wd_dbg_stage = 0;
+var _wd_dbg_errkind = 0;
+var _wd_dbg_status = 0;
+var _wd_dbg_msg = 0;
+fn wd_last_fail_stage(): i64 { return _wd_dbg_stage; }
+fn wd_last_fail_errkind(): i64 { return _wd_dbg_errkind; }
+fn wd_last_fail_status(): i64 { return _wd_dbg_status; }
+
+# 1 when the last failed open never reached the driver: nothing listening yet,
+# or a name that did not resolve. Those are the failures worth retrying: a POST
+# /session that reached the driver may have started a session, and one the
+# driver answered will be answered the same way. A timeout is not retried
+# either: sandhi does not say whether it was the connect or the reply.
+fn wd_last_fail_retryable(): i64 {
+    if (_wd_dbg_stage == 1) { return 1; }
+    if (_wd_dbg_stage != 2) { return 0; }
+    if (_wd_dbg_errkind == SANDHI_ERR_CONNECT) { return 1; }
+    if (_wd_dbg_errkind == SANDHI_ERR_DISCOVERY) { return 1; }
+    return 0;
 }
 
-# GET …/element/<id>/<what> for a boolean element state ("displayed",
-# "enabled"): 1 / 0, or -1 when the call failed. sandhi wraps neither endpoint,
-# so this goes through its generic RPC call (which applies the endpoint's
-# registered TLS pin like every sandhi_wd_* call).
-fn wd_elem_flag(wd, elem, what): i64 {
-    var base = wd_base(wd);
-    var sid = wd_session_id(wd);
-    var url = alloc(strlen(base) + strlen(sid) + strlen(elem) + strlen(what) + 32);
+# The YANTRA_ERR_* code for the last failed open: CONNECT when the driver could
+# not be reached (nothing listening, no such host, a TLS failure, no usable
+# endpoint), VERIFY when the pin could not be registered, SESSION when the
+# driver answered without a session (it refused the capabilities) or did not
+# answer in time.
+fn wd_last_fail_code(): i64 {
+    if (_wd_dbg_stage == 6) { return YANTRA_ERR_VERIFY; }
+    if (_wd_dbg_stage == 7) { return YANTRA_ERR_CONNECT; }
+    if (wd_last_fail_retryable() == 1) { return YANTRA_ERR_CONNECT; }
+    if (_wd_dbg_stage == 2 && _wd_dbg_errkind == SANDHI_ERR_TLS) { return YANTRA_ERR_CONNECT; }
+    return YANTRA_ERR_SESSION;
+}
+
+# The driver's own reason for refusing a session (value.message, else
+# value.error), at most 160 bytes, control bytes replaced: the driver's words,
+# with nothing of yantra's state in them. 0 when the reply carried none.
+# 1.2.1: it was dropped, leaving only a status code. CHANGELOG [1.2.1]
+fn _wd_reason(root): i64 {
+    var v = bayan_json_v_obj_get_by_cstr(root, "value");
+    var m = bayan_json_v_obj_get_by_cstr(v, "message");
+    if (m == 0 || json_v_is_str(m) == 0) { m = bayan_json_v_obj_get_by_cstr(v, "error"); }
+    if (m == 0 || json_v_is_str(m) == 0) { return 0; }
+    var src = json_v_str(m);
+    var n = str_len(src);
+    if (n > 160) { n = 160; }
+    var b = alloc(n + 1);
+    if (b == 0) { return 0; }
+    var d = str_data(src);
+    for (var i = 0; i < n; i = i + 1) {
+        var c = load8(d + i) & 255;
+        if (c < 32 || c == 127) { c = 63; }
+        store8(b + i, c);
+    }
+    store8(b + n, 0);
+    return b;
+}
+
+# "<what> (stage=N errkind=K/NAME status=S): <driver's reason>" for the last
+# failed open.
+fn wd_last_fail_msg(what): i64 {
+    var msg = alloc(strlen(what) + 304);
+    if (msg == 0) { return what; }
+    var mo = _cdp_b_cstr(msg, 0, what);
+    mo = _cdp_b_cstr(msg, mo, " (stage=");
+    mo = _cdp_b_int(msg, mo, _wd_dbg_stage);
+    mo = _cdp_b_cstr(msg, mo, " errkind=");
+    mo = _cdp_b_int(msg, mo, _wd_dbg_errkind);
+    mo = _cdp_b_cstr(msg, mo, "/");
+    mo = _cdp_b_cstr(msg, mo, sandhi_err_kind_name(_wd_dbg_errkind));
+    mo = _cdp_b_cstr(msg, mo, " status=");
+    mo = _cdp_b_int(msg, mo, _wd_dbg_status);
+    mo = _cdp_b_cstr(msg, mo, ")");
+    if (_wd_dbg_msg != 0) {
+        mo = _cdp_b_cstr(msg, mo, ": ");
+        mo = _cdp_b_cstr(msg, mo, _wd_dbg_msg);
+    }
+    store8(msg + mo, 0);
+    return msg;
+}
+
+# Open a session against the driver on <port> with the given capabilities JSON,
+# within `total_ms`. Returns a wd handle (base, session id) or 0, with the
+# _wd_dbg_* fields saying why. Mobile session creation can take minutes
+# (Appium installing UiAutomator2 / building WebDriverAgent — see mobile.cyr),
+# so the budget is the caller's.
+# 1.2.1: the POST carries the endpoint's TLS pin (it went out with default trust,
+# so a CA-issued MITM cert passed, and a self-signed pinned endpoint could not be
+# reached), and the session id is decoded by bayan. CHANGELOG [1.2.1]
+fn wd_connect_timeout(port, caps_json, total_ms): i64 {
+    _wd_dbg_stage = 0;
+    _wd_dbg_errkind = 0;
+    _wd_dbg_status = 0;
+    _wd_dbg_msg = 0;
+    var base = _wd_base_url(port);
+    if (base == 0 || caps_json == 0) { _wd_dbg_stage = 7; return 0; }
+    if (_wd_apply_pin(base) == 0) { _wd_dbg_stage = 6; return 0; }
+    var url = alloc(strlen(base) + 16);
+    if (url == 0) { _wd_dbg_stage = 1; return 0; }
     var o = _cdp_b_cstr(url, 0, base);
-    o = _cdp_b_cstr(url, o, "/session/");
-    o = _cdp_b_cstr(url, o, sid);
-    o = _cdp_b_cstr(url, o, "/element/");
-    o = _cdp_b_cstr(url, o, elem);
-    store8(url + o, 47);   # '/'
-    o = _cdp_b_cstr(url, o + 1, what);
+    o = _cdp_b_cstr(url, o, "/session");
     store8(url + o, 0);
-    var resp = sandhi_rpc_call(url, "GET", 0, SANDHI_RPC_DIALECT_WEBDRIVER);
-    if (sandhi_rpc_ok(resp) == 0) { return 0 - 1; }
-    return _wd_value_int(resp);
+
+    var a = default_alloc();
+    var opts = _wd_opts(a, _wd_pin_policy, total_ms, _WD_SMALL_BYTES);
+    var resp = sandhi_http_post_opts(url, _wd_headers(a, 1), caps_json, strlen(caps_json), opts);
+    if (resp == 0) { _wd_dbg_stage = 1; return 0; }
+    var ek = sandhi_http_err_kind(resp);
+    if (ek != 0) { _wd_dbg_stage = 2; _wd_dbg_errkind = ek; return 0; }
+    var st = sandhi_http_status(resp);
+    _wd_dbg_status = st;
+    var body = sandhi_http_body(resp);
+    var root = 0;
+    if (body != 0) { root = json_v_parse_buf(body, sandhi_http_body_len(resp)); }
+    if (st < 200 || st >= 300) {
+        _wd_dbg_stage = 3;
+        _wd_dbg_msg = _wd_reason(root);
+        return 0;
+    }
+    if (body == 0) { _wd_dbg_stage = 4; return 0; }
+    var sv = bayan_json_v_obj_get_by_cstr(bayan_json_v_obj_get_by_cstr(root, "value"), "sessionId");
+    if (sv == 0) { sv = bayan_json_v_obj_get_by_cstr(root, "sessionId"); }
+    if (sv == 0 || json_v_is_str(sv) == 0) { _wd_dbg_stage = 5; return 0; }
+    var wd = wd_handle_new(base, _cdp_s2c(json_v_str(sv)));
+    if (wd == 0) { _wd_dbg_stage = 4; return 0; }
+    return wd;
 }
 
-# Delete the session (closes the browser). Safe on 0.
+# Open a browser session (a 2 min budget). Returns a wd handle or 0.
+fn wd_connect(port, caps_json): i64 {
+    return wd_connect_timeout(port, caps_json, _WD_OPEN_MS);
+}
+
+# Delete the session (closes the browser). Once only; safe on 0. Through
+# sandhi's RPC path, which applies the pin registered for the endpoint, and has
+# no time limit (sandhi has no DELETE with options).
 fn wd_close(wd): i64 {
     if (wd == 0) { return 0; }
+    if (load64(wd + 40) != 0) { return 0; }
+    store64(wd + 40, 1);
     sandhi_wd_delete_session(wd_base(wd), wd_session_id(wd));
     return 0;
 }
 
-# The element's rendered text, or 0. A browser session reads innerText through
-# execute (the same text CDP reads); an Appium session reads W3C Get Element
-# Text, the only text a native element has. The drivers' Get Element Text does
-# not agree across browsers: for <p>x<br>y</p> chromedriver 158 answers "x\ny"
-# and safaridriver (Safari 27.2) answers "xy".
-fn wd_text(wd, elem): i64 {
-    if (wd_is_mobile(wd) == 1) {
-        return _wd_value_str(sandhi_wd_element_text(wd_base(wd), wd_session_id(wd), elem));
-    }
-    var resp = sandhi_wd_execute_script(wd_base(wd), wd_session_id(wd), "return arguments[0].innerText;",
-        _wd_elem_args(elem));
-    return _wd_value_str(resp);
+# 1 while the session has not been closed.
+fn wd_alive(wd): i64 {
+    if (wd == 0) { return 0; }
+    if (load64(wd + 40) != 0) { return 0; }
+    return 1;
 }
 
-# An attribute's value (W3C Get Element Attribute), or 0 when it is absent
-# (the driver answers null).
+# {"k1":"v1"}, or {"k1":"v1","k2":v2} with v2 a JSON string (raw2 0) or JSON
+# written as is (raw2 1), in `a`. Built here because sandhi's JSON builder takes
+# its bytes from the global heap even on its _a form: ~8.5 KB per check pass.
+fn _wd_body(a, k1, v1, k2, v2, raw2): i64 {
+    var n = strlen(k1) + _cdp_esc_len(v1) + 16;
+    if (k2 != 0) {
+        n = n + strlen(k2) + 8;
+        if (raw2 == 1) { n = n + strlen(v2); } else { n = n + _cdp_esc_len(v2); }
+    }
+    var b = alloc_via(a, n);
+    if (b == 0) { return 0; }
+    var o = _cdp_b_cstr(b, 0, "{\"");
+    o = _cdp_b_cstr(b, o, k1);
+    o = _cdp_b_cstr(b, o, "\":\"");
+    o = _cdp_b_esc(b, o, v1);
+    o = _cdp_b_cstr(b, o, "\"");
+    if (k2 != 0) {
+        o = _cdp_b_cstr(b, o, ",\"");
+        o = _cdp_b_cstr(b, o, k2);
+        o = _cdp_b_cstr(b, o, "\":");
+        if (raw2 == 1) { o = _cdp_b_cstr(b, o, v2); }
+        else {
+            store8(b + o, 34);
+            o = _cdp_b_esc(b, o + 1, v2);
+            store8(b + o, 34);
+            o = o + 1;
+        }
+    }
+    o = _cdp_b_cstr(b, o, "}");
+    store8(b + o, 0);
+    return b;
+}
+
+# ── verbs ────────────
+
+# Navigate to url. Returns 1 on success.
+fn wd_navigate(wd, url): i64 {
+    if (url == 0 || wd_alive(wd) == 0) { return 0; }
+    var a = _wd_begin(wd);
+    return _wd_ok(_wd_post(wd, a, "/url", _wd_body(a, "url", url, 0, 0, 0), _WD_LOAD_MS, _WD_SMALL_BYTES));
+}
+
+# Current URL as a cstr, or 0.
+fn wd_url(wd): i64 {
+    if (wd_alive(wd) == 0) { return 0; }
+    var a = _wd_begin(wd);
+    return _wd_value_str(a, _wd_get(wd, a, "/url", _WD_CALL_MS, _WD_SMALL_BYTES));
+}
+
+# The page source (Appium's UI hierarchy XML), or 0.
+fn wd_source(wd): i64 {
+    if (wd_alive(wd) == 0) { return 0; }
+    var a = _wd_begin(wd);
+    return _wd_value_str(a, _wd_get(wd, a, "/source", _WD_CALL_MS, _WD_BIG_BYTES));
+}
+
+# Find the first element matching `sel`, in the session's dialect. Returns the
+# element id (a fresh cstr); 0 when nothing matches yet; or a negative check
+# answer (0 - _YANTRA_CK_DEAD / _BADSEL) when waiting cannot help.
+fn wd_locate(wd, sel): i64 {
+    if (wd_alive(wd) == 0) { return 0 - _YANTRA_CK_DEAD; }
+    var a = _wd_begin(wd);
+    var p = wd_platform(wd);
+    var value = _wd_sel_value(a, sel, p);
+    if (value == 0) { return 0; }
+    var body = _wd_body(a, "using", _wd_sel_using(sel, p), "value", value, 0);
+    var hr = _wd_post(wd, a, "/element", body, _WD_CALL_MS, _WD_SMALL_BYTES);
+    if (_wd_ok(hr) == 0) {
+        var ck = _wd_fail_ck(a, hr, 1);
+        if (ck == _YANTRA_CK_NONE) { return 0; }
+        return 0 - ck;
+    }
+    return _wd_elem_id(a, hr);
+}
+
+# Click an element by id. Returns 1 on success.
+fn wd_click(wd, elem): i64 {
+    if (wd_alive(wd) == 0) { return 0; }
+    var a = _wd_begin(wd);
+    return _wd_ok(_wd_post(wd, a, _wd_el_path(a, elem, "/click"), "{}", _WD_LOAD_MS, _WD_SMALL_BYTES));
+}
+
+# Empty a browser element's value before typing, as CDP's type does: a
+# contenteditable's contents, or a value set through the prototype's setter
+# with an input event (an empty field is left alone). W3C Element Clear does
+# the same, but chromedriver takes ~20 ms over it, more than the typing.
+var _wd_clear_src = 0;
+fn _wd_clear_js(): i64 {
+    if (_wd_clear_src != 0) { return _wd_clear_src; }
+    var b = alloc(768);
+    if (b == 0) { return 0; }
+    var o = _cdp_b_cstr(b, 0, "var e=arguments[0],tn=e.tagName;");
+    o = _cdp_b_cstr(b, o, "if(e.isContentEditable&&tn!=\"INPUT\"&&tn!=\"TEXTAREA\"&&tn!=\"SELECT\")");
+    o = _cdp_b_cstr(b, o, "{e.innerHTML=\"\";return true;}");
+    o = _cdp_b_cstr(b, o, "if(!(\"value\"in e)||e.value===\"\")return true;var p=Object.getPrototypeOf(e),d;");
+    o = _cdp_b_cstr(b, o, "while(p&&!(d=Object.getOwnPropertyDescriptor(p,\"value\")))p=Object.getPrototypeOf(p);");
+    o = _cdp_b_cstr(b, o, "if(d&&d.set)d.set.call(e,\"\");else e.value=\"\";");
+    o = _cdp_b_cstr(b, o, "e.dispatchEvent(new Event(\"input\",{bubbles:true}));return true;");
+    store8(b + o, 0);
+    _wd_clear_src = b;
+    return b;
+}
+
+# Type text into an element by id, replacing its value: empty it, then W3C
+# Element Send Keys. Returns 1 when the keys went in. A browser element is
+# emptied by script (_wd_clear_js); an Appium element by W3C Element Clear,
+# whose refusal (not a text field) is no failure: the keys still go in.
+# 1.2.1: the emptying is new. Send Keys alone appends, so a pre-filled field
+# came out "bob" + "alice" here and "alice" over CDP. CHANGELOG [1.2.1]
+fn wd_send_keys(wd, elem, text): i64 {
+    if (text == 0 || wd_alive(wd) == 0) { return 0; }
+    var a = _wd_begin(wd);
+    if (wd_is_mobile(wd) == 1) {
+        _wd_post(wd, a, _wd_el_path(a, elem, "/clear"), "{}", _WD_CALL_MS, _WD_SMALL_BYTES);
+    } else {
+        _wd_exec(wd, a, _wd_clear_js(), _wd_elem_args(a, elem, 0), _WD_SMALL_BYTES);
+    }
+    var body = _wd_body(a, "text", text, 0, 0, 0);
+    return _wd_ok(_wd_post(wd, a, _wd_el_path(a, elem, "/value"), body, _WD_LOAD_MS, _WD_SMALL_BYTES));
+}
+
+# W3C execute's `args` for one element, [{"<_WD_ELEMENT_KEY>": "<id>"}], plus a
+# string after it when `extra` is not 0. Both are JSON-escaped (the id is the
+# driver's opaque string).
+fn _wd_elem_args(a, elem, extra): i64 {
+    var n = _cdp_esc_len(elem) + 64;
+    if (extra != 0) { n = n + _cdp_esc_len(extra) + 4; }
+    var buf = alloc_via(a, n);
+    if (buf == 0) { return 0; }
+    var o = _cdp_b_cstr(buf, 0, "[{\"");
+    o = _cdp_b_cstr(buf, o, _WD_ELEMENT_KEY);
+    o = _cdp_b_cstr(buf, o, "\":\"");
+    o = _cdp_b_esc(buf, o, elem);
+    o = _cdp_b_cstr(buf, o, "\"}");
+    if (extra != 0) {
+        o = _cdp_b_cstr(buf, o, ",\"");
+        o = _cdp_b_esc(buf, o, extra);
+        o = _cdp_b_cstr(buf, o, "\"");
+    }
+    o = _cdp_b_cstr(buf, o, "]");
+    store8(buf + o, 0);
+    return buf;
+}
+
+# POST /execute/sync {"script": script, "args": args}; the reply, in `a`. W3C
+# execute awaits a promise the script returns.
+fn _wd_exec(wd, a, script, args, bytes): i64 {
+    if (script == 0 || args == 0) { return 0; }
+    return _wd_post(wd, a, "/execute/sync", _wd_body(a, "script", script, "args", args, 1), _WD_CALL_MS, bytes);
+}
+
+# The element's rendered text, or 0. A browser session reads innerText through
+# execute (the same text CDP reads; textContent for an element without
+# innerText, such as SVG); an Appium session reads W3C Get Element Text, the
+# only text a native element has. The drivers' Get Element Text does not agree
+# across browsers: for <p>x<br>y</p> chromedriver 158 answers "x\ny" and
+# safaridriver (Safari 27.2) answers "xy".
+fn wd_text(wd, elem): i64 {
+    if (wd_alive(wd) == 0) { return 0; }
+    var a = _wd_begin(wd);
+    if (wd_is_mobile(wd) == 1) {
+        return _wd_value_str(a, _wd_get(wd, a, _wd_el_path(a, elem, "/text"), _WD_CALL_MS, _WD_BIG_BYTES));
+    }
+    var js = "var e=arguments[0];return e.innerText!=null?e.innerText:e.textContent;";
+    return _wd_value_str(a, _wd_exec(wd, a, js, _wd_elem_args(a, elem, 0), _WD_BIG_BYTES));
+}
+
+# Append `s` to buf at off with every byte outside RFC 3986's unreserved set
+# percent-encoded; return off. Callers size at *3.
+fn _wd_b_pct(buf, off, s): i64 {
+    var L = strlen(s);
+    for (var i = 0; i < L; i = i + 1) {
+        var c = load8(s + i) & 255;
+        var plain = 0;
+        if (c >= 48 && c <= 57) { plain = 1; }
+        if (c >= 65 && c <= 90) { plain = 1; }
+        if (c >= 97 && c <= 122) { plain = 1; }
+        if (c == 45 || c == 46 || c == 95 || c == 126) { plain = 1; }
+        if (plain == 1) { store8(buf + off, c); off = off + 1; }
+        else {
+            store8(buf + off, 37);   # '%'
+            store8(buf + off + 1, _cdp_hex_digit(c / 16));
+            store8(buf + off + 2, _cdp_hex_digit(c % 16));
+            off = off + 3;
+        }
+    }
+    return off;
+}
+
+# An attribute's value, or 0 when it is absent. A browser session reads
+# getAttribute through execute — what CDP reads. W3C Get Element Attribute
+# answers "true" for a present boolean attribute and, in chromedriver, a
+# property for value / href / src, so the same test passed on one backend and
+# failed on another; its name also went into the URL path unescaped, so
+# "data-a?b" read attribute data-a. An Appium session reads Get Element
+# Attribute (a native element has no getAttribute), with the name
+# percent-encoded. CHANGELOG [1.2.1]
 fn wd_attr(wd, elem, name): i64 {
-    return _wd_value_str(sandhi_wd_element_attribute(wd_base(wd), wd_session_id(wd), elem, name));
+    if (name == 0 || wd_alive(wd) == 0) { return 0; }
+    var a = _wd_begin(wd);
+    if (wd_is_mobile(wd) == 1) {
+        var tail = alloc_via(a, strlen(name) * 3 + 16);
+        if (tail == 0) { return 0; }
+        var o = _cdp_b_cstr(tail, 0, "/attribute/");
+        o = _wd_b_pct(tail, o, name);
+        store8(tail + o, 0);
+        return _wd_value_str(a, _wd_get(wd, a, _wd_el_path(a, elem, tail), _WD_CALL_MS, _WD_BIG_BYTES));
+    }
+    var js = "return arguments[0].getAttribute(arguments[1]);";
+    return _wd_value_str(a, _wd_exec(wd, a, js, _wd_elem_args(a, elem, name), _WD_BIG_BYTES));
 }
 
 # ── actionability ────────────
 # A web element runs the shared page check (cdp.cyr, _yantra_js_check_fn) with
 # the element as arguments[0]; W3C execute awaits the Promise it returns for a
 # click. An Appium element has no page JS: it reads /displayed and /enabled, two
-# round trips, and has no stability or hit check. A failed call answers
-# _YANTRA_CK_NONE, so the wait loop locates the element again.
+# round trips, and has no stability or hit check. A failed call answers as
+# _wd_fail_ck says: _YANTRA_CK_NONE (the wait loop locates the element again)
+# unless the session is gone.
 
-fn _wd_check_web(wd, el, mode): i64 {
+# "return (<check fn>)(arguments[0],<mode>);" — built once per mode. Through
+# 1.2.0 it was rebuilt on every pass of the wait. CHANGELOG [1.2.1]
+var _wd_check_scripts = 0;
+fn _wd_check_script(mode): i64 {
+    if (_wd_check_scripts == 0) {
+        _wd_check_scripts = alloc(64);
+        if (_wd_check_scripts == 0) { return 0; }
+        memset(_wd_check_scripts, 0, 64);
+    }
+    if (mode < 0 || mode > 7) { return 0; }
+    var s = load64(_wd_check_scripts + mode * 8);
+    if (s != 0) { return s; }
     var fnsrc = _yantra_js_check_fn();
     var buf = alloc(strlen(fnsrc) + 48);
+    if (buf == 0) { return 0; }
     var o = _cdp_b_cstr(buf, 0, "return (");
     o = _cdp_b_cstr(buf, o, fnsrc);
     o = _cdp_b_cstr(buf, o, ")(arguments[0],");
     o = _cdp_b_int(buf, o, mode);
     o = _cdp_b_cstr(buf, o, ");");
     store8(buf + o, 0);
-    var r = wd_execute_on_int(wd, buf, el);
-    if (r < 0) { return _YANTRA_CK_NONE; }
-    return r;
+    store64(_wd_check_scripts + mode * 8, buf);
+    return buf;
+}
+
+# A find answers only attached elements, so the ATTACHED mode needs no call
+# (1.2.1: it cost an execute round trip on every text / attr). PRESENT, the
+# re-check after a failed op, does make the call: a stale element then answers
+# _YANTRA_CK_NONE, and the wait locates it again. CHANGELOG [1.2.1]
+fn _wd_check_web(wd, el, mode): i64 {
+    if (mode == _YANTRA_MODE_ATTACHED) { return _YANTRA_CK_READY; }
+    var a = _wd_begin(wd);
+    var hr = _wd_exec(wd, a, _wd_check_script(mode), _wd_elem_args(a, el, 0), _WD_SMALL_BYTES);
+    if (_wd_ok(hr) == 0) { return _wd_fail_ck(a, hr, 0); }
+    var v = _wd_value(a, hr);
+    if (v == 0 || json_v_is_int(v) == 0) { return _YANTRA_CK_NONE; }
+    return json_v_int(v);
+}
+
+# GET …/element/<id>/<what> for a boolean element state ("displayed",
+# "enabled"): a check answer when the call failed, else -1 for true and -2 for
+# false (kept apart from the answers).
+fn _wd_flag(wd, a, el, what): i64 {
+    var hr = _wd_get(wd, a, _wd_el_path(a, el, what), _WD_CALL_MS, _WD_SMALL_BYTES);
+    if (_wd_ok(hr) == 0) { return _wd_fail_ck(a, hr, 0); }
+    if (_wd_value_int(a, hr) != 0) { return 0 - 1; }
+    return 0 - 2;
 }
 
 fn _wd_check_mobile(wd, el, mode): i64 {
     if (mode == _YANTRA_MODE_ATTACHED) { return _YANTRA_CK_READY; }
+    var a = _wd_begin(wd);
+    if (mode == _YANTRA_MODE_PRESENT) {
+        var here = _wd_flag(wd, a, el, "/displayed");
+        if (here >= 0) { return here; }
+        return _YANTRA_CK_READY;
+    }
     if (mode != _YANTRA_MODE_ENABLED) {
-        var shown = wd_elem_flag(wd, el, "displayed");
-        if (shown < 0) { return _YANTRA_CK_NONE; }
-        if (shown == 0) { return _YANTRA_CK_HIDDEN; }
+        var shown = _wd_flag(wd, a, el, "/displayed");
+        if (shown >= 0) { return shown; }
+        if (shown == 0 - 2) { return _YANTRA_CK_HIDDEN; }
         if (mode == _YANTRA_MODE_VISIBLE) { return _YANTRA_CK_READY; }
     }
-    var on = wd_elem_flag(wd, el, "enabled");
-    if (on < 0) { return _YANTRA_CK_NONE; }
-    if (on == 0) { return _YANTRA_CK_DISABLED; }
+    var on = _wd_flag(wd, a, el, "/enabled");
+    if (on >= 0) { return on; }
+    if (on == 0 - 2) { return _YANTRA_CK_DISABLED; }
     return _YANTRA_CK_READY;
 }
 
 # One check of `el` under `mode`, for the session's kind.
 fn wd_check(wd, el, mode): i64 {
+    if (wd_alive(wd) == 0) { return _YANTRA_CK_DEAD; }
     if (wd_is_mobile(wd) == 1) { return _wd_check_mobile(wd, el, mode); }
     return _wd_check_web(wd, el, mode);
 }
 
-# A bare JS expression's value. W3C execute runs a function body, so the
-# expression is wrapped in a `return`.
+# A bare JS expression's value as a cstr (awaited when it is a promise), or 0.
+# W3C execute runs a function body, so the expression is wrapped in a `return`.
 fn wd_eval_str(wd, expr): i64 {
-    var buf = alloc(strlen(expr) + 16);
-    var o = _cdp_b_cstr(buf, 0, "return (");
-    o = _cdp_b_cstr(buf, o, expr);
-    o = _cdp_b_cstr(buf, o, ")");
-    store8(buf + o, 0);
-    return wd_execute_str(wd, buf);
+    if (expr == 0 || wd_alive(wd) == 0) { return 0; }
+    var a = _wd_begin(wd);
+    var js = _yantra_js_wrap(a, "return (", expr, ");");
+    return _wd_value_str(a, _wd_exec(wd, a, js, "[]", _WD_BIG_BYTES));
 }
 
-# A bare JS expression's truth, coerced to 0/1 in the script so the JSON value
-# is a clean int.
+# A bare JS expression's truth, 1/0: its value (awaited when it is a promise)
+# counted by truthiness. 1.2.1: a promise is awaited (it counted as true, being
+# an object), as CDP's eval_bool always did. CHANGELOG [1.2.1]
 fn wd_eval_bool(wd, expr): i64 {
-    var buf = alloc(strlen(expr) + 24);
-    var o = _cdp_b_cstr(buf, 0, "return ((");
-    o = _cdp_b_cstr(buf, o, expr);
-    o = _cdp_b_cstr(buf, o, ")?1:0)");
-    store8(buf + o, 0);
-    return wd_execute_int(wd, buf);
+    if (expr == 0 || wd_alive(wd) == 0) { return 0; }
+    var a = _wd_begin(wd);
+    var js = _yantra_js_wrap(a, "return Promise.resolve((", expr, ")).then(function(v){return v?1:0;});");
+    return _wd_value_int(a, _wd_exec(wd, a, js, "[]", _WD_SMALL_BYTES));
 }
 
 # ── selectors → W3C locators ────────────
 
-# Does cstr s start with literal lit?
-fn _wd_sel_starts(s, lit): i64 {
-    var L = strlen(lit);
-    for (var i = 0; i < L; i = i + 1) {
-        if (load8(s + i) != load8(lit + i)) { return 0; }
-    }
-    return 1;
-}
-
-# Locator strategy for a yantra selector. `is_mobile` picks the default
-# strategy (Appium resource-id vs CSS) and the text: dialect:
-#   "@id/..."  -> "id"               (Android resource-id / generic id)
-#   "~..."     -> "accessibility id"  (iOS a11y / Android content-desc)
+# Locator strategy for a yantra selector. A browser session takes the web
+# dialect shared with CDP (cdp.cyr, `_yantra_web_sel_xpath`): "xpath" for
+# "/…", "text:…" and "@id/…", else "css selector". An Appium session:
+#   "@id/..."  -> "id"                   (Android resource-id / generic id)
+#   "~..."     -> "accessibility id"      (iOS a11y / Android content-desc)
 #   "/..."     -> "xpath"
-#   "text:..." -> mobile "-android uiautomator" / web "xpath"
-#   else       -> mobile "id" / web "css selector"
-fn _wd_sel_using(sel, is_mobile): i64 {
-    if (_wd_sel_starts(sel, "@id/") == 1) { return "id"; }
+#   "text:..." -> "-android uiautomator" (Android) / "-ios predicate string" (iOS)
+#   else       -> "id"
+fn _wd_sel_using(sel, platform): i64 {
+    if (platform == _WD_WEB) {
+        return if (_yantra_web_sel_xpath(sel) == 1) { "xpath" } else { "css selector" };
+    }
+    if (_yantra_starts(sel, "@id/") == 1) { return "id"; }
     if (load8(sel) == 126) { return "accessibility id"; }
     if (load8(sel) == 47) { return "xpath"; }
-    if (_wd_sel_starts(sel, "text:") == 1) {
-        return if (is_mobile == 1) { "-android uiautomator" } else { "xpath" };
+    if (_yantra_starts(sel, "text:") == 1) {
+        return if (platform == _WD_IOS) { "-ios predicate string" } else { "-android uiautomator" };
     }
-    return if (is_mobile == 1) { "id" } else { "css selector" };
+    return "id";
 }
 
-# The locator value for `sel` under the chosen strategy (strips the prefix,
-# builds the text: query form).
-fn _wd_sel_value(sel, is_mobile): i64 {
-    if (_wd_sel_starts(sel, "@id/") == 1) { return sel + 4; }
-    if (load8(sel) == 126) { return sel + 1; }
-    if (_wd_sel_starts(sel, "text:") == 1) {
-        var t = sel + 5;
-        if (is_mobile == 1) {
-            var b = alloc(strlen(t) * 2 + 48);
-            var o = _cdp_b_cstr(b, 0, "new UiSelector().text(\"");
-            o = _cdp_b_jsesc(b, o, t);
-            o = _cdp_b_cstr(b, o, "\")");
-            store8(b + o, 0);
-            return b;
-        }
-        var bx = alloc(strlen(t) + 48);
-        var ox = _cdp_b_cstr(bx, 0, "//*[contains(text(),'");
-        ox = _cdp_b_cstr(bx, ox, t);
-        ox = _cdp_b_cstr(bx, ox, "')]");
-        store8(bx + ox, 0);
-        return bx;
+# The locator value for `sel` under the chosen strategy, in `a`: the web XPath,
+# or the selector without its prefix, or the text: query. An exact text match
+# on mobile: UiSelector().text("v") on Android; on iOS an element whose label,
+# name or value is v. Through 1.2.0 an iOS session got the Android form, which
+# XCUITest refuses, so text: never matched there. CHANGELOG [1.2.1]
+fn _wd_sel_value(a, sel, platform): i64 {
+    if (platform == _WD_WEB) {
+        return if (_yantra_web_sel_xpath(sel) == 1) { _yantra_web_xpath(a, sel) } else { sel };
     }
-    return sel;
+    if (_yantra_starts(sel, "@id/") == 1) { return sel + 4; }
+    if (load8(sel) == 126) { return sel + 1; }
+    if (_yantra_starts(sel, "text:") == 0) { return sel; }
+    var t = sel + 5;
+    var b = alloc_via(a, strlen(t) * 6 + 64);
+    if (b == 0) { return 0; }
+    var o = 0;
+    if (platform == _WD_IOS) {
+        o = _cdp_b_cstr(b, 0, "label == \"");
+        o = _cdp_b_jsesc(b, o, t);
+        o = _cdp_b_cstr(b, o, "\" OR name == \"");
+        o = _cdp_b_jsesc(b, o, t);
+        o = _cdp_b_cstr(b, o, "\" OR value == \"");
+        o = _cdp_b_jsesc(b, o, t);
+        o = _cdp_b_cstr(b, o, "\"");
+    } else {
+        o = _cdp_b_cstr(b, 0, "new UiSelector().text(\"");
+        o = _cdp_b_jsesc(b, o, t);
+        o = _cdp_b_cstr(b, o, "\")");
+    }
+    store8(b + o, 0);
+    return b;
 }

@@ -42,10 +42,12 @@ fn test_navigate_and_read_title() {
 
     yantra_navigate(s, "data:text/html,<title>hi</title><h1 id=greeting>hello</h1>");
 
-    # Auto-waiting is implicit — yantra_eval_str waits for the page to be ready
-    # and the element to exist before reading. No manual sleeps.
-    assert_streq(yantra_eval_str(s, "document.getElementById('greeting').textContent"),
-                 "hello", "h1 text");
+    # No manual sleeps: yantra_navigate waited for the page to finish loading,
+    # and yantra_text waits for #greeting to exist before reading it.
+    assert_streq(yantra_text(s, "#greeting"), "hello", "h1 text");
+
+    # yantra_eval_str runs JavaScript once, with no wait, and returns a string.
+    assert_streq(yantra_eval_str(s, "document.title"), "hi", "page title");
 
     yantra_close(s);
     return assert_summary();
@@ -68,10 +70,14 @@ tests runs your browser tests — they're just `.tcyr` files.
 
 - **`yantra_web_open("chromium")`** opened a CDP session against the running
   browser and returned a session handle (an `i64` you pass to every other verb).
-- **`yantra_navigate`** drove the page and waited for `document.readyState`.
-- **`yantra_eval_str`** evaluated JavaScript in the page and returned a string —
-  the transport-agnostic `page.evaluate` analog (there's also
-  `yantra_eval_bool`).
+- **`yantra_navigate`** drove the page and waited for `document.readyState` to
+  be `complete`.
+- **`yantra_text`** waited for `#greeting` to exist, then returned its rendered
+  text (`innerText`). Use it to read an element's content.
+- **`yantra_eval_str`** evaluated JavaScript in the page once and returned a
+  string — the transport-agnostic `page.evaluate` analog (there's also
+  `yantra_eval_bool`). It does not wait for anything, so it is for values the
+  page already has, not for an element that may still be on its way.
 - **`yantra_exit`** closed the session and exited. Use it in place of
   `syscall(60, code)` so a browser leaked by a failing assertion still gets
   closed (the stdlib has no atexit hook — see

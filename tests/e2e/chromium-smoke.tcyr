@@ -69,7 +69,22 @@ fn main() {
     # 1.2.0: actionability, the element-state verbs, decoded strings.
     e2e_web_cases(s, 1);
 
+    # 1.2.1: a refused connection fails navigate (it returned 1, on Chrome's error
+    # page). A high port nothing listens on: port 1 Chrome blocks before connecting.
+    assert(yantra_navigate(s, "http://127.0.0.1:59997/") == 0, "navigate to a closed port fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NAV, "a closed port: NAV");
+
+    # 1.2.1: each session opens a page of its own (two sessions drove one tab).
+    var s2 = yantra_web_open("chromium");
+    assert(s2 != 0, "a second chromium session");
+    assert(yantra_navigate(s, "data:text/html,<p>one</p>") == 1, "the first session navigates");
+    assert(yantra_navigate(s2, "data:text/html,<p>two</p>") == 1, "the second session navigates");
+    assert(strstr(yantra_url(s), "one") >= 0, "the first session kept its page");
+    assert(strstr(yantra_url(s2), "two") >= 0, "the second session has its own page");
+    yantra_close(s2);
+
     yantra_close(s);
+    e2e_after_close(s);
     return assert_summary();
 }
 

@@ -38,6 +38,18 @@ fn yantra_last_error_str(): i64 {
     return _yantra_err_msg;
 }
 
+# A fresh copy of cstr s, or `fallback` when s is 0. The setters keep copies, so
+# a consumer's buffer can change after the call (1.2.1: they kept the pointer).
+fn _yantra_dup_or(s, fallback): i64 {
+    if (s == 0) { return fallback; }
+    var n = strlen(s);
+    var b = alloc(n + 1);
+    if (b == 0) { return fallback; }
+    memcpy(b, s, n);
+    store8(b + n, 0);
+    return b;
+}
+
 # ── monotonic sleep (shared) ────────────
 # The stdlib's `sleep_ms` (lib/chrono.cyr): poll(NULL, 0, ms) on Linux and macOS,
 # Sleep on Windows, the agnos sleep syscall there. It clamps `ms` to
@@ -82,29 +94,48 @@ fn _yantra_span_exit(): i64 {
 # yantra has no atexit hook to lean on, so leaked browsers/emulators are closed
 # by tearing down every registered session at exit. Consumers use
 # `yantra_exit(code)` instead of `syscall(60, code)` (or call
-# `yantra_teardown_all()` directly). Fixed slot array; freed slots are reused.
-const _YANTRA_MAX_SESSIONS = 64;
+# `yantra_teardown_all()` directly). A slot array, 64 to start; freed slots are
+# reused, and a full array doubles. Through 1.2.0 it was fixed at 64 and a 65th
+# open session was silently never torn down. CHANGELOG [1.2.1]
+const _YANTRA_REG_START = 64;
 var _yantra_sessions = 0;
+var _yantra_reg_cap = 0;
 fn _yantra_reg_init(): i64 {
     if (_yantra_sessions == 0) {
-        _yantra_sessions = alloc(_YANTRA_MAX_SESSIONS * 8);
-        memset(_yantra_sessions, 0, _YANTRA_MAX_SESSIONS * 8);
+        _yantra_sessions = alloc(_YANTRA_REG_START * 8);
+        if (_yantra_sessions == 0) { return 0; }
+        memset(_yantra_sessions, 0, _YANTRA_REG_START * 8);
+        _yantra_reg_cap = _YANTRA_REG_START;
     }
-    return 0;
+    return 1;
+}
+# Double the slot array. 1 on success.
+fn _yantra_reg_grow(): i64 {
+    var n = _yantra_reg_cap * 2;
+    var b = alloc(n * 8);
+    if (b == 0) { return 0; }
+    memset(b, 0, n * 8);
+    memcpy(b, _yantra_sessions, _yantra_reg_cap * 8);
+    _yantra_sessions = b;
+    _yantra_reg_cap = n;
+    return 1;
 }
 fn _yantra_register(s): i64 {
-    _yantra_reg_init();
-    for (var i = 0; i < _YANTRA_MAX_SESSIONS; i = i + 1) {
+    if (_yantra_reg_init() == 0) { return 0; }
+    for (var i = 0; i < _yantra_reg_cap; i = i + 1) {
         if (load64(_yantra_sessions + i * 8) == 0) {
             store64(_yantra_sessions + i * 8, s);
-            break;
+            return 1;
         }
     }
-    return 0;
+    var at = _yantra_reg_cap;
+    if (_yantra_reg_grow() == 0) { return 0; }
+    store64(_yantra_sessions + at * 8, s);
+    return 1;
 }
 fn _yantra_unregister(s): i64 {
     if (_yantra_sessions == 0) { return 0; }
-    for (var i = 0; i < _YANTRA_MAX_SESSIONS; i = i + 1) {
+    for (var i = 0; i < _yantra_reg_cap; i = i + 1) {
         if (load64(_yantra_sessions + i * 8) == s) { store64(_yantra_sessions + i * 8, 0); }
     }
     return 0;
@@ -113,7 +144,7 @@ fn _yantra_unregister(s): i64 {
 fn yantra_open_session_count(): i64 {
     if (_yantra_sessions == 0) { return 0; }
     var n = 0;
-    for (var i = 0; i < _YANTRA_MAX_SESSIONS; i = i + 1) {
+    for (var i = 0; i < _yantra_reg_cap; i = i + 1) {
         if (load64(_yantra_sessions + i * 8) != 0) { n = n + 1; }
     }
     return n;

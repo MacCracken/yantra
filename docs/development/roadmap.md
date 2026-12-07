@@ -27,23 +27,25 @@ Shipped in 1.2.0 and struck here (git history keeps the text; CHANGELOG [1.2.0])
 - the element-state verbs `yantra_text` / `yantra_attr` / `yantra_is_visible` /
   `yantra_is_enabled`.
 
-### 1.2.1 — the P(-1) sweep
-Scheduled: a deep code audit, hardening, refactor, optimization sweep and repairs
-(audit findings in `docs/audit/YYYY-MM-DD-audit.md`). Noted during 1.2.0, out of its
-scope:
-- **`text:` selectors on the web path.** `_wd_sel_value` builds
-  `//*[contains(text(),'<text>')]` with the text unescaped, so an apostrophe breaks
-  the XPath. (The mobile `UiSelector` path escapes.)
-- **CDP clicks are JS `click()`.** The 1.2.0 hit test makes them land only where a
-  user's could, but they are still untrusted events (`isTrusted` false). Real input
-  over `Input.dispatchMouseEvent` is a decision to make, not a repair.
-- **Element verbs over CDP look the element up again for each round trip** (check,
-  then act). A detach between the two shows up as an ACTION failure instead of a
-  re-wait.
-- **The click's stability check costs two animation frames** (~33 ms at 60 Hz;
-  Playwright's costs the same). A candidate optimization: skip the frames when
-  nothing on the page is animating. It must still catch JS-driven movement,
-  which `getAnimations()` doesn't report. Measure before and after.
+The 1.2.1 P(-1) sweep shipped too ([audit](../audit/2026-12-06-audit.md),
+CHANGELOG [1.2.1]). Of the four items queued for it:
+- the `text:` escaping and the CDP detach re-wait are fixed;
+- the cheaper stability check was investigated and not taken
+  ([ADR 0003](../adr/0003-auto-wait-means-actionability.md), 1.2.1 amendment);
+- trusted CDP input moved to the decisions below.
+
+### Decisions the 1.2.1 audit left for a minor
+Each changes what an existing call does, so none is a patch repair.
+- **Trusted input for CDP clicks.** CDP clicks are JS `click()`. The hit test makes them
+  land only where a user's could, but they are untrusted events (`isTrusted` false),
+  with no mousedown, pointer events or focus change. `Input.dispatchMouseEvent` at the
+  checked centre gives real input, as Playwright and WebDriver do.
+- **Refuse a plaintext remote endpoint** (audit A34). A non-loopback host with no TLS
+  pin is driven over plain HTTP, silently. Refusing it, or allowing HTTPS without a
+  pin, changes what `set_host` alone does.
+- **Bind the signed pin to its endpoint** (audit A64). The signature covers only the
+  SPKI hash. A descriptor carrying host, port and expiry changes the pin verbs.
+- **Mobile `text:` is an exact match; web's is a substring** (audit A50). Pick one.
 
 ### Consumer-driven polish
 The first downstream adopter (an AGNOS project leaving Playwright/Appium — owl /
@@ -115,3 +117,21 @@ moves the pin to the cyrius version that fixes it, and strike the item here.
   `return s.t;`.
 
   cyrius `docs/development/issues/2026-12-06-return-of-a-dyn-field-is-refused.md`.
+- **The CDP read timeout (1.2.1).** lib/ws.cyr marks the connection closed when
+  `SO_RCVTIMEO` expires, even between frames with no byte lost. So `_cdp_attach` sets the
+  backstop to 30 s (`_CDP_RECV_TIMEOUT_S`) rather than a per-command budget. Once ws can
+  time out without breaking the stream:
+  - give each command its own deadline in `_cdp_await`;
+  - drop the 30 s backstop to a stall guard.
+
+  cyrius `docs/development/issues/2026-12-06-ws-read-timeout-between-frames-closes-the-connection.md`.
+- **sandhi RPC options (1.2.1).** sandhi's `sandhi_wd_*` / `sandhi_rpc_call` take no request
+  options, so webdriver.cyr builds its W3C requests on `sandhi_http_*_opts_a` itself. The
+  session DELETE still has no time limit (sandhi has no DELETE with options) and no
+  connection is reused. Once sandhi takes options on its RPC calls (or an endpoint-keyed
+  default):
+  - route `wd_close` through them, with a budget;
+  - consider going back to the `sandhi_wd_*` verbs;
+  - register a pool (audit A74).
+
+  cyrius `docs/development/issues/2026-12-06-sandhi-rpc-calls-take-no-options.md`.
