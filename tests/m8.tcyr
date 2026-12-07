@@ -25,6 +25,129 @@ include "src/protocol/transport.cyr"
 include "src/web.cyr"
 include "src/mobile.cyr"
 
+# "yantra-pin-v1\n<endpoint>\n<spki>\n<not_after>\n", built for a test.
+fn pin_desc(endpoint, spki, not_after): i64 {
+    var b = alloc(256);
+    var o = _cdp_b_cstr(b, 0, "yantra-pin-v1\n");
+    o = _cdp_b_cstr(b, o, endpoint);
+    store8(b + o, 10);
+    o = _cdp_b_cstr(b, o + 1, spki);
+    store8(b + o, 10);
+    o = _cdp_b_int(b, o + 1, not_after);
+    store8(b + o, 10);
+    store8(b + o + 1, 0);
+    return b;
+}
+
+# 1.3.0: a pin bound to its endpoint and an expiry (ADR 0005).
+fn bound_pins(sk, pk): i64 {
+    test_group("1.3.0 — endpoint-bound pins");
+    var spki = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    var later = clock_epoch_secs() + 3600;
+    var sig = alloc(64);
+    var desc = pin_desc("grid.example.com:4444", spki, later);
+    ed25519_sign(sk, desc, strlen(desc), sig);
+    assert_eq(yantra_web_set_tls_pin_bound_ed25519(desc, sig, pk), 1, "a signed, current descriptor pins the endpoint");
+    assert(_yantra_web_pin != 0, "the bound pin is kept");
+    assert_eq(_yantra_web_tls, 1, "a bound pin switches the endpoint to HTTPS");
+    var p: YantraPin = _yantra_web_pin;
+    assert_streq(p.host, "grid.example.com", "the descriptor's host is parsed");
+    assert_eq(p.port, 4444, "the descriptor's port is parsed");
+    assert_eq(p.not_after, later, "the descriptor's expiry is parsed");
+    assert(p.policy != 0, "the descriptor's hash makes the pin policy");
+    assert_eq(_yantra_endpoint_ok("grid.example.com", 4444, 1, 0, _yantra_web_pin), 1, "its own endpoint may open");
+    assert_eq(_yantra_endpoint_ok("GRID.example.com", 4444, 1, 0, _yantra_web_pin), 1, "the host matches without case");
+    assert_eq(_yantra_endpoint_ok("other.example.com", 4444, 1, 0, _yantra_web_pin), 0, "another host may not");
+    assert_eq(yantra_last_error(), YANTRA_ERR_VERIFY, "another host: VERIFY");
+    assert_streq(yantra_last_error_str(), "the TLS pin is bound to another endpoint", "another host: the reason");
+    assert_eq(_yantra_endpoint_ok("grid.example.com", 4445, 1, 0, _yantra_web_pin), 0, "another port may not");
+    store8(sig, (load8(sig) & 255) ^ 1);
+    assert_eq(yantra_web_set_tls_pin_bound_ed25519(desc, sig, pk), 0, "a tampered signature is refused");
+    assert_eq(yantra_last_error(), YANTRA_ERR_VERIFY, "a tampered signature: VERIFY");
+    var old = pin_desc("grid.example.com:4444", spki, clock_epoch_secs() - 10);
+    ed25519_sign(sk, old, strlen(old), sig);
+    assert_eq(yantra_web_set_tls_pin_bound_ed25519(old, sig, pk), 0, "an expired descriptor is refused");
+    assert_streq(yantra_last_error_str(), "the TLS pin has expired", "an expired descriptor: the reason");
+    var badport = pin_desc("grid.example.com:99999", spki, later);
+    ed25519_sign(sk, badport, strlen(badport), sig);
+    assert_eq(yantra_web_set_tls_pin_bound_ed25519(badport, sig, pk), 0, "a port past 65535 is refused");
+    assert_streq(yantra_last_error_str(), "pin descriptor's endpoint is not host:port", "a bad port: the reason");
+    var slashhost = pin_desc("grid.example.com/x:9999", spki, later);
+    ed25519_sign(sk, slashhost, strlen(slashhost), sig);
+    assert_eq(yantra_web_set_tls_pin_bound_ed25519(slashhost, sig, pk), 0,
+        "a host a URL would cut short (here at '/') is refused");
+    var v6 = pin_desc("[::1]:4444", spki, later);
+    ed25519_sign(sk, v6, strlen(v6), sig);
+    assert_eq(yantra_web_set_tls_pin_bound_ed25519(v6, sig, pk), 1, "a bracketed IPv6 host is a host");
+    var badhash = pin_desc("grid.example.com:4444", "sha256/n4bQgYhMfWWaL+qgxVrQ=", later);
+    ed25519_sign(sk, badhash, strlen(badhash), sig);
+    assert_eq(yantra_web_set_tls_pin_bound_ed25519(badhash, sig, pk), 0, "a base64 hash is refused");
+    var nomagic = "yantra-pin-v2\ngrid.example.com:4444\n9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\n9999999999\n";
+    ed25519_sign(sk, nomagic, strlen(nomagic), sig);
+    assert_eq(yantra_web_set_tls_pin_bound_ed25519(nomagic, sig, pk), 0, "another descriptor version is refused");
+    assert_streq(yantra_last_error_str(), "pin descriptor is not yantra-pin-v1", "another version: the reason");
+    var mob = pin_desc("farm.example.com:4723", spki, later);
+    ed25519_sign(sk, mob, strlen(mob), sig);
+    assert_eq(yantra_mobile_set_tls_pin_bound_ed25519(mob, sig, pk), 1, "the mobile endpoint takes a bound pin too");
+    assert_eq(_yantra_endpoint_ok("farm.example.com", 4723, 1, 0, _yantra_mobile_pin), 1, "its own endpoint may open");
+    # A bare pin afterwards replaces the bound one.
+    ed25519_sign(sk, spki, strlen(spki), sig);
+    assert_eq(yantra_web_set_tls_pin_ed25519(spki, sig, pk), 1, "a bare pin after a bound one");
+    assert_eq(_yantra_web_pin, 0, "the bare pin replaces the bound one");
+    yantra_web_set_tls(0);
+    yantra_mobile_set_tls(0);
+    return 0;
+}
+
+# 1.3.0: plain HTTP to a remote endpoint is refused unless allowed (ADR 0005).
+fn remote_endpoints(): i64 {
+    test_group("1.3.0 — remote endpoints need TLS");
+    assert_eq(_yantra_is_loopback("127.0.0.1"), 1, "127.0.0.1 is this machine");
+    assert_eq(_yantra_is_loopback("127.1.2.3"), 1, "all of 127/8 is");
+    assert_eq(_yantra_is_loopback("LocalHost"), 1, "localhost is, in any case");
+    assert_eq(_yantra_is_loopback("127.255.255.254"), 1, "the top of 127/8 is");
+    assert_eq(_yantra_is_loopback("localhost.example.com"), 0, "a name that starts with localhost is not");
+    assert_eq(_yantra_is_loopback("127example.com"), 0, "a name that starts with 127 is not");
+    assert_eq(_yantra_is_loopback("127.attacker.example"), 0, "a DNS name that starts with 127. is not");
+    assert_eq(_yantra_is_loopback("127.0.0.1.nip.io"), 0, "a DNS name that embeds 127.0.0.1 is not");
+    assert_eq(_yantra_is_loopback("127.1"), 0, "a short form sandhi would look up in DNS is not");
+    assert_eq(_yantra_is_loopback("::1"), 0, "::1, which sandhi would look up in DNS, is not");
+    assert_eq(_yantra_endpoint_ok("127.attacker.example", 4444, 0, 0, 0), 0,
+        "plain HTTP to a 127.-prefixed name is refused");
+    _wd_set_endpoint("LocalHost", 0, 0);
+    assert_streq(_wd_base_url(9515), "http://127.0.0.1:9515", "plain HTTP dials localhost as 127.0.0.1, not via DNS");
+    _wd_set_endpoint("localhost", 1, 0);
+    assert_streq(_wd_base_url(9515), "https://localhost:9515", "TLS keeps the name, for the certificate's host check");
+    _wd_set_endpoint("127.0.0.1", 0, 0);
+    assert_eq(_yantra_is_loopback("10.0.0.5"), 0, "a LAN address is not");
+    assert_eq(_yantra_endpoint_ok("10.0.0.5", 4444, 0, 0, 0), 0, "plain HTTP to a remote host is refused");
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "plain HTTP to a remote host: CONNECT");
+    assert_eq(_yantra_endpoint_ok("10.0.0.5", 4444, 1, 0, 0), 1, "HTTPS to a remote host is fine");
+    assert_eq(_yantra_endpoint_ok("10.0.0.5", 4444, 0, 1, 0), 1, "plain HTTP with the opt-in is fine");
+    assert_eq(_yantra_endpoint_ok("127.0.0.1", 9515, 0, 0, 0), 1, "plain HTTP to this machine is fine");
+    yantra_web_set_host("grid.example.com");
+    assert_eq(yantra_web_open("chrome"), 0, "a remote plain-HTTP open fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "it fails with CONNECT, before any connection");
+    assert_streq(yantra_last_error_str(), "a remote endpoint needs TLS (a pin or set_tls), or allow_plaintext",
+        "the open is refused by the TLS rule, not by a failed connect");
+    yantra_mobile_set_host("farm.example.com");
+    assert_eq(yantra_mobile_open("android", "com.example"), 0, "a remote plain-HTTP Appium open fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "it fails with CONNECT too");
+    assert_streq(yantra_last_error_str(), "a remote endpoint needs TLS (a pin or set_tls), or allow_plaintext",
+        "the Appium open is refused by the TLS rule too");
+    yantra_web_set_tls(1);
+    assert_eq(_yantra_web_tls, 1, "set_tls(1) turns HTTPS on");
+    assert_eq(_yantra_web_pin_policy, 0, "with no pin: the system's CAs");
+    yantra_web_set_tls(0);
+    assert_eq(_yantra_web_tls, 0, "set_tls(0) turns it off");
+    yantra_web_allow_plaintext(1);
+    assert_eq(_yantra_web_plain_ok, 1, "allow_plaintext(1) records the opt-in");
+    yantra_web_allow_plaintext(0);
+    yantra_web_set_host(0);
+    yantra_mobile_set_host(0);
+    return 0;
+}
+
 fn main() {
     alloc_init();
     test_group("m8-security");
@@ -147,6 +270,9 @@ fn main() {
     var colons = "9f:86:d0:81:88:4c:7d:65:9a:2f:ea:a0:c5:5a:d0:15:a3:bf:4f:1b:2b:0b:82:2c:d1:5d:6c:15:b0:f0:0a:08";
     ed25519_sign(sk, colons, strlen(colons), sig);
     assert(yantra_tls_pin_verify_ed25519(colons, sig, pk) != 0, "a colon-separated SHA-256 pin is accepted");
+
+    bound_pins(sk, pk);
+    remote_endpoints();
 
     return assert_summary();
 }

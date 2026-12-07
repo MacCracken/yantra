@@ -29,7 +29,8 @@ trait Transport {
     fn eval_bool(self, js): i64;          # a bare JS expression's truth, 1/0
     fn locate(self, sel): i64;            # an element reference, 0, or 0 - a fatal _YANTRA_CK_*
     fn check(self, el, mode): i64;        # one _YANTRA_CK_* answer for `el` under `mode`
-    fn click(self, el): i64;              # 1 on success
+    fn click(self, el): i64;              # 1 on success: the auto-wait verbs' click (real input)
+    fn click_now(self, el): i64;          # 1 on success: the _now verbs' click, with no checks
     fn send_keys(self, el, text): i64;    # 1 on success
     fn text(self, el): i64;               # rendered text cstr, or 0
     fn attr(self, el, name): i64;         # attribute value cstr, or 0 when absent
@@ -73,6 +74,7 @@ impl Transport for YantraCdp {
     fn locate(self, sel): i64 { return sel; }
     fn check(self, el, mode): i64 { return cdp_check(self, el, mode); }
     fn click(self, el): i64 { return cdp_click(self, el); }
+    fn click_now(self, el): i64 { return cdp_click_js(self, el); }
     fn send_keys(self, el, text): i64 { return cdp_type(self, el, text); }
     fn text(self, el): i64 { return cdp_text(self, el); }
     fn attr(self, el, name): i64 { return cdp_attr(self, el, name); }
@@ -90,6 +92,7 @@ impl Transport for YantraWd {
     fn locate(self, sel): i64 { return wd_locate(self, sel); }
     fn check(self, el, mode): i64 { return wd_check(self, el, mode); }
     fn click(self, el): i64 { return wd_click(self, el); }
+    fn click_now(self, el): i64 { return wd_click(self, el); }
     fn send_keys(self, el, text): i64 { return wd_send_keys(self, el, text); }
     fn text(self, el): i64 { return wd_text(self, el); }
     fn attr(self, el, name): i64 { return wd_attr(self, el, name); }

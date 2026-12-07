@@ -142,4 +142,37 @@ Two candidates were weighed and not taken:
   fired yet, and one frame halves the window in which a 16 ms timer is seen. Two frames stays:
   it is Playwright's cost, and the click benchmark is at parity.
 - **Trusted input for CDP clicks** (`Input.dispatchMouseEvent`). This is still a separate
-  decision. It changes what a click is, so it belongs in a minor.
+  decision. It changes what a click is, so it belongs in a minor. (Taken in 1.3.0, below.)
+
+## Amendment — 1.3.0
+
+**`yantra_click` over CDP is real input.** Once the element passes its checks, the page
+re-checks the hit target and answers the click point. The browser then gets
+`Input.dispatchMouseEvent` move, press and release there. The page sees what a user's
+click produces:
+- trusted events (`isTrusted`);
+- mousedown, pointerdown and mouseup before the click;
+- focus moving to the element.
+
+WebDriver's Element Click has always given that, and so does Playwright. Through 1.2.1 CDP
+dispatched a JS `click()`: one untrusted click event, with nothing before it and focus left
+where it was. A page that listens for `mousedown`, or checks `isTrusted`, did not react.
+
+- **The point comes back as two integers** (hundredths of a CSS pixel), and yantra formats
+  them itself. Nothing the page returns is spliced into the CDP command, so a page that
+  overrides `getBoundingClientRect` cannot inject one.
+- **All three events go out before any reply is read.** Chromium holds a mouse move for the
+  next animation frame, and a press behind it releases it at once. Awaiting the move alone
+  cost a frame per click. With the pipelined form the click stays at 33.3 ms, Playwright's
+  parity.
+- **`yantra_click_now` keeps the JS `click()`.** It is the opt-out for clicking what a user
+  could not (hidden, covered), and real input there would hit whatever is on top. Over
+  WebDriver both verbs use Element Click, as before.
+- **A click covered at click time waits on.** The check and the click point are two
+  evaluations. When the point finds something else at the centre, nothing is sent and the wait
+  goes on, even if a re-check would pass, since the cover may be gone by then. At the deadline
+  the click fails as "covered by another element".
+- **The pointer stays where the click left it,** as after a user's click and over WebDriver.
+  Hover state persists, and a `:hover` menu the click opened can cover the next click's target.
+  Moving the pointer away after every click was weighed and not taken: it costs a round trip
+  per click, any parking spot can hover something else, and a page may rely on the hover.

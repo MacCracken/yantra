@@ -62,7 +62,8 @@ include "src/mobile.cyr"
 # fatal:       when non-zero, locate answers 0 - fatal (a dead session / bad selector)
 # vanish_after: when non-zero, locate finds nothing from that locate on
 struct Fake { present; ready_after; answer; delay_ms; checks; clicks; keys; last_mode; locates;
-              fail_ops; after_fail; ops; pending; fatal; vanish_after; closes; recheck_mode; }
+              fail_ops; after_fail; ops; pending; fatal; vanish_after; closes; recheck_mode; now_clicks;
+              miss_clicks; }
 
 fn fake_new(present, ready_after, answer, delay_ms): i64 {
     var f: Fake = alloc(sizeof(Fake));
@@ -83,6 +84,8 @@ fn fake_new(present, ready_after, answer, delay_ms): i64 {
     f.vanish_after = 0;
     f.closes = 0;
     f.recheck_mode = 0 - 1;
+    f.now_clicks = 0;
+    f.miss_clicks = 0;
     return f;
 }
 
@@ -117,6 +120,13 @@ impl Transport for Fake {
     }
     fn click(self, el): i64 {
         self.clicks = self.clicks + 1;
+        if (self.clicks <= self.miss_clicks) { return _YANTRA_OP_MISSED; }
+        if (fake_op_fails(self) == 1) { return 0; }
+        return 1;
+    }
+    fn click_now(self, el): i64 {
+        self.clicks = self.clicks + 1;
+        self.now_clicks = self.now_clicks + 1;
         if (fake_op_fails(self) == 1) { return 0; }
         return 1;
     }
@@ -213,6 +223,7 @@ fn case_now_verbs_never_check(): i64 {
     assert_eq(yantra_tap_now(s, "#b"), 1, "tap_now acts on a not-ready element");
     assert_eq(f.checks, 0, "the _now verbs never check");
     assert_eq(f.clicks, 2, "the _now verbs each click once");
+    assert_eq(f.now_clicks, 2, "the _now verbs use the transport's no-check click (CDP's JS click())");
     var f2: Fake = fake_new(0, 0, _YANTRA_CK_NONE, 0);
     s = fake_session(f2);
     assert_eq(yantra_click_now(s, "#b"), 0, "click_now with no element fails");
@@ -340,6 +351,26 @@ fn case_op_failure_on_ready_element(): i64 {
     return 0;
 }
 
+# A click that found the element covered at its centre after the check passed
+# (it sent nothing) waits on, even though a re-check would pass (1.3.0); at the
+# deadline it is NOT_ACTIONABLE, covered.
+fn case_missed_click_waits_on(): i64 {
+    var f: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    f.miss_clicks = 2;
+    var s = fake_session(f);
+    assert_eq(yantra_click(s, "#b"), 1, "a click covered twice at click time lands on the third try");
+    assert_eq(f.clicks, 3, "it tried three times");
+    assert_eq(yantra_last_error(), YANTRA_OK, "and leaves no error");
+    var f2: Fake = fake_new(1, 1, _YANTRA_CK_NONE, 0);
+    f2.miss_clicks = 1000000;
+    s = fake_session(f2);
+    assert_eq(yantra_click(s, "#b"), 0, "a click that is always covered at click time fails");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NOT_ACTIONABLE, "always covered at click time: NOT_ACTIONABLE");
+    assert_streq(yantra_last_error_str(), "element not actionable: covered by another element",
+        "always covered at click time: the reason");
+    return 0;
+}
+
 # Web selectors: CSS unless a prefix makes them XPath; the same XPath for CDP's
 # page lookup and WebDriver's locator; XPath literals that survive quotes.
 fn case_web_selectors(): i64 {
@@ -367,10 +398,12 @@ fn case_web_selectors(): i64 {
     assert_streq(_wd_sel_using("@id/x", 1), "id", "mobile @id/ is a resource id");
     assert_streq(_wd_sel_value(a, "@id/x", 1), "x", "mobile @id/ strips the prefix");
     assert_streq(_wd_sel_using("text:x", 1), "-android uiautomator", "Android text: is a UiSelector");
-    assert_streq(_wd_sel_value(a, "text:a\"b", 1), "new UiSelector().text(\"a\\\"b\")", "Android text: escapes quotes");
+    assert_streq(_wd_sel_value(a, "text:a\"b", 1), "new UiSelector().textContains(\"a\\\"b\")",
+        "Android text: is a substring match, quotes escaped");
     assert_streq(_wd_sel_using("text:x", 2), "-ios predicate string", "iOS text: is a predicate, not a UiSelector");
-    assert_streq(_wd_sel_value(a, "text:a\"b", 2), "label == \"a\\\"b\" OR name == \"a\\\"b\" OR value == \"a\\\"b\"",
-        "iOS text: matches label, name or value, escaped");
+    assert_streq(_wd_sel_value(a, "text:a\"b", 2),
+        "label CONTAINS \"a\\\"b\" OR name CONTAINS \"a\\\"b\" OR value CONTAINS \"a\\\"b\"",
+        "iOS text: is a substring of label, name or value, escaped");
     assert_streq(_wd_sel_using("~Add", 2), "accessibility id", "~ is an accessibility id");
     assert_streq(_wd_sel_value(a, "~Add", 2), "Add", "~ strips the prefix");
     assert_streq(_wd_sel_using("//x", 2), "xpath", "mobile / is XPath");
@@ -554,6 +587,7 @@ fn main() {
     case_registry();
     case_more_null_guards();
     case_check_numbers();
+    case_missed_click_waits_on();
     return assert_summary();
 }
 

@@ -16,8 +16,9 @@
 #   ".class"    CSS class selector
 #   "@id/name"  the element whose id is name (browser); a resource id (Android)
 #   "~label"    accessibility id: iOS label / Android content-desc (mobile)
-#   "text:foo"  visible-text match (browser: an element's own text contains
-#               foo; mobile: exact text, label, name or value)
+#   "text:foo"  visible-text match, a case-sensitive substring everywhere
+#               (browser: an element's own text; Android: its text; iOS: its
+#               label, name or value)
 #   "/…"        XPath, as written
 #   otherwise   CSS in a browser, a resource id on mobile
 #
@@ -52,6 +53,11 @@ const _YANTRA_CK_OBSCURED = 6;
 const _YANTRA_CK_DEAD     = 7;     # the browser / driver / session is gone
 const _YANTRA_CK_BADSEL   = 8;     # the selector does not parse, or names no element
 
+# What a transport's click answers when it sent nothing because the element was
+# not hit at its centre just then (a cover the check missed). The wait goes on,
+# whatever a re-check says: the cover may already be gone. 1.3.0
+const _YANTRA_OP_MISSED   = 0 - 1;
+
 # --- Session ----------------------------------------------------------------
 # A session is a running browser page or mobile app attached to a
 # single target. Consumers get a session by calling
@@ -76,5 +82,5 @@ fn yantra_session_backend(s) { return load64(s + 8); }
 fn yantra_session_flags(s)   { return load64(s + 16); }
 
 fn yantra_version() {
-    return "1.2.1";
+    return "1.3.0";
 }

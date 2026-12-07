@@ -94,16 +94,21 @@ fn _wd_set_endpoint(host, use_tls, policy): i64 {
 # "http://<host>:<port>" — or "https://…" when TLS is on. Default host/tls give
 # "http://127.0.0.1:<port>" as before. 0 for a port outside 1..65535 or no
 # host. 1.2.1: the buffer had room for a 14-digit port; an out-of-range one
-# wrote past it. CHANGELOG [1.2.1]
+# wrote past it. CHANGELOG [1.2.1] Over plain HTTP, "localhost" is dialled as
+# 127.0.0.1: sandhi resolves names over DNS with no /etc/hosts, and plain HTTP
+# is allowed only because the endpoint is this machine (ADR 0005). Over TLS the
+# name stays, for the certificate's host check. 1.3.0
 fn _wd_base_url(port): i64 {
     if (_wd_host == 0) { return 0; }
     if (port < 1 || port > 65535) { return 0; }
-    var buf = alloc(strlen(_wd_host) + 32);
+    var host = _wd_host;
+    if (_wd_use_tls == 0 && _yantra_ieq(host, "localhost") == 1) { host = "127.0.0.1"; }
+    var buf = alloc(strlen(host) + 32);
     if (buf == 0) { return 0; }
     var o = 0;
     if (_wd_use_tls != 0) { o = _cdp_b_cstr(buf, 0, "https://"); }
     else                  { o = _cdp_b_cstr(buf, 0, "http://"); }
-    o = _cdp_b_cstr(buf, o, _wd_host);
+    o = _cdp_b_cstr(buf, o, host);
     store8(buf + o, 58);   # ':'
     o = o + 1;
     o = _cdp_b_int(buf, o, port);
@@ -778,10 +783,12 @@ fn _wd_sel_using(sel, platform): i64 {
 }
 
 # The locator value for `sel` under the chosen strategy, in `a`: the web XPath,
-# or the selector without its prefix, or the text: query. An exact text match
-# on mobile: UiSelector().text("v") on Android; on iOS an element whose label,
-# name or value is v. Through 1.2.0 an iOS session got the Android form, which
-# XCUITest refuses, so text: never matched there. CHANGELOG [1.2.1]
+# or the selector without its prefix, or the text: query. text: is a
+# case-sensitive substring match on every platform (ADR 0006): on Android
+# UiSelector().textContains("v"); on iOS an element whose label, name or value
+# contains v. Through 1.2.1 mobile matched exactly (UiSelector().text, ==) while
+# the web matched a substring; through 1.2.0 an iOS session got the Android
+# form, which XCUITest refuses, so text: never matched there. CHANGELOG [1.3.0]
 fn _wd_sel_value(a, sel, platform): i64 {
     if (platform == _WD_WEB) {
         return if (_yantra_web_sel_xpath(sel) == 1) { _yantra_web_xpath(a, sel) } else { sel };
@@ -790,19 +797,19 @@ fn _wd_sel_value(a, sel, platform): i64 {
     if (load8(sel) == 126) { return sel + 1; }
     if (_yantra_starts(sel, "text:") == 0) { return sel; }
     var t = sel + 5;
-    var b = alloc_via(a, strlen(t) * 6 + 64);
+    var b = alloc_via(a, strlen(t) * 6 + 96);
     if (b == 0) { return 0; }
     var o = 0;
     if (platform == _WD_IOS) {
-        o = _cdp_b_cstr(b, 0, "label == \"");
+        o = _cdp_b_cstr(b, 0, "label CONTAINS \"");
         o = _cdp_b_jsesc(b, o, t);
-        o = _cdp_b_cstr(b, o, "\" OR name == \"");
+        o = _cdp_b_cstr(b, o, "\" OR name CONTAINS \"");
         o = _cdp_b_jsesc(b, o, t);
-        o = _cdp_b_cstr(b, o, "\" OR value == \"");
+        o = _cdp_b_cstr(b, o, "\" OR value CONTAINS \"");
         o = _cdp_b_jsesc(b, o, t);
         o = _cdp_b_cstr(b, o, "\"");
     } else {
-        o = _cdp_b_cstr(b, 0, "new UiSelector().text(\"");
+        o = _cdp_b_cstr(b, 0, "new UiSelector().textContains(\"");
         o = _cdp_b_jsesc(b, o, t);
         o = _cdp_b_cstr(b, o, "\")");
     }

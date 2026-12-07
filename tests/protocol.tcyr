@@ -257,6 +257,29 @@ fn case_cdp_truthy_and_http(): i64 {
     return 0;
 }
 
+fn case_cdp_real_click(): i64 {
+    var a = default_alloc();
+    var b = alloc(32);
+    var o = _cdp_b_centi(b, 0, 10450);
+    store8(b + o, 0);
+    assert_streq(b, "104.50", "hundredths of a pixel are written with two places");
+    o = _cdp_b_centi(b, 0, 7);
+    store8(b + o, 0);
+    assert_streq(b, "0.07", "a point under a pixel keeps its leading zero");
+    assert_streq(_cdp_cmd_mouse(a, 9, "mousePressed", 10450, 2000),
+        "{\"id\":9,\"method\":\"Input.dispatchMouseEvent\",\"params\":{\"type\":\"mousePressed\",\"x\":104.50,\"y\":20.00,\"button\":\"left\",\"buttons\":1,\"clickCount\":1}}",
+        "a press is the left button, down, one click");
+    assert(strstr(_cdp_cmd_mouse(a, 9, "mouseMoved", 1, 2), "\"button\":\"none\",\"buttons\":0}}") >= 0,
+        "a move carries no button");
+    assert(strstr(_cdp_cmd_mouse(a, 9, "mouseReleased", 1, 2), "\"button\":\"left\",\"buttons\":0,\"clickCount\":1}}") >= 0,
+        "a release lets the button go");
+    var js = _cdp_js_click_point(a, "#b");
+    assert(strstr(js, "e=document.querySelector(\"#b\");") >= 0, "the click point looks the element up");
+    assert(strstr(js, "document.elementFromPoint(x,y)") >= 0, "the click point checks what is hit there");
+    assert(strstr(js, "return[Math.round(x*100),Math.round(y*100)];") >= 0, "the click point is two integers");
+    return 0;
+}
+
 fn case_wd_urls(): i64 {
     _wd_set_endpoint("127.0.0.1", 0, 0);
     assert_streq(_wd_base_url(9515), "http://127.0.0.1:9515", "the default base URL");
@@ -301,6 +324,7 @@ fn main() {
     case_wd_open_failures();
     case_wd_urls();
     case_wd_bodies();
+    case_cdp_real_click();
     case_cdp_truthy_and_http();
     case_setters_copy();
     return assert_summary();

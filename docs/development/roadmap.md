@@ -34,18 +34,19 @@ CHANGELOG [1.2.1]). Of the four items queued for it:
   ([ADR 0003](../adr/0003-auto-wait-means-actionability.md), 1.2.1 amendment);
 - trusted CDP input moved to the decisions below.
 
-### Decisions the 1.2.1 audit left for a minor
-Each changes what an existing call does, so none is a patch repair.
-- **Trusted input for CDP clicks.** CDP clicks are JS `click()`. The hit test makes them
-  land only where a user's could, but they are untrusted events (`isTrusted` false),
-  with no mousedown, pointer events or focus change. `Input.dispatchMouseEvent` at the
-  checked centre gives real input, as Playwright and WebDriver do.
-- **Refuse a plaintext remote endpoint** (audit A34). A non-loopback host with no TLS
-  pin is driven over plain HTTP, silently. Refusing it, or allowing HTTPS without a
-  pin, changes what `set_host` alone does.
-- **Bind the signed pin to its endpoint** (audit A64). The signature covers only the
-  SPKI hash. A descriptor carrying host, port and expiry changes the pin verbs.
-- **Mobile `text:` is an exact match; web's is a substring** (audit A50). Pick one.
+The four decisions the 1.2.1 audit left for a minor shipped in 1.3.0 (CHANGELOG [1.3.0]):
+- real mouse input for CDP clicks ([ADR 0003](../adr/0003-auto-wait-means-actionability.md),
+  1.3.0 amendment);
+- TLS for remote endpoints, HTTPS with system trust, and endpoint-bound pins
+  ([ADR 0005](../adr/0005-remote-endpoints-need-tls.md));
+- `text:` as a substring everywhere
+  ([ADR 0006](../adr/0006-text-selector-is-a-substring-match.md)).
+
+Possible follow-ups, if a consumer asks:
+- an exact `text=` form;
+- Playwright-style hit-target interception for real clicks (refuse an event that lands on
+  another element);
+- deprecating the bare-hash pin verbs in a 2.0.
 
 ### Consumer-driven polish
 The first downstream adopter (an AGNOS project leaving Playwright/Appium — owl /

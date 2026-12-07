@@ -90,7 +90,7 @@ a selector the same way:
 | `@id/<v>` | the element whose `id` is `<v>` | Appium's `id` locator: an Android resource-id; on iOS, XCUITest's element id |
 | `~<v>` | — (mobile only) | accessibility id: iOS accessibility id / Android content-desc |
 | `/…` | XPath: the whole string as written, leading `/` included | XPath, the same way |
-| `text:<v>` | the first element in `<body>` (not a `script`, `style` or `noscript`) with a text node of its own that contains `<v>`. A case-sensitive substring match; quotes in `<v>` are fine | an element whose text is exactly `<v>` (Android: `UiSelector().text`; iOS: its label, name or value equals `<v>`) |
+| `text:<v>` | the first element in `<body>` (not a `script`, `style` or `noscript`) with a text node of its own that contains `<v>`. A case-sensitive substring match; quotes in `<v>` are fine | the first element whose text contains `<v>`, case-sensitive (Android: `UiSelector().textContains`; iOS: its label, name or value contains `<v>`) |
 | *(anything else)* | CSS selector | the same `id` locator as `@id/` |
 
 "A text node of its own" means the text sits directly in that element: on
@@ -107,7 +107,7 @@ yantra_click(s, "@id/submit");           # the element whose id is "submit"
 yantra_click(s, "text:Sign in");         # first element whose own text contains "Sign in"
 yantra_tap(m, "~Add");                   # iOS accessibility id / Android content-desc
 yantra_tap(m, "@id/com.app:id/ok");      # Android resource-id
-yantra_tap(m, "text:Settings");          # an element whose text is exactly "Settings"
+yantra_tap(m, "text:Settings");          # the first element whose text contains "Settings"
 ```
 
 ## Sharing a session across steps
@@ -203,21 +203,54 @@ yantra_web_set_host("grid.example.com");     # WebDriver browsers
 yantra_mobile_set_host("appium.example.com"); # Appium
 ```
 
-For HTTPS endpoints, pin the certificate by a **sigil-signed** SPKI hash — yantra
-verifies the signature (so a tampered/substituted pin is rejected), switches the
-endpoint to HTTPS, and enforces the pin on *every* request:
+**A remote endpoint needs TLS** (since 1.3.0;
+[ADR 0005](../adr/0005-remote-endpoints-need-tls.md)). Typed text, page sources
+and capabilities all cross that connection. Opening a host other than this
+machine over plain HTTP fails with `YANTRA_ERR_CONNECT`. "This machine" means a
+`127.x.x.x` address, or `localhost`, which is then dialled as `127.0.0.1`. To
+open anything else, choose one of three options:
 
-```cyrius
-# spki_hex signed with your trusted Ed25519 key; ed_sig (64B) + ed_pk (32B).
-if (yantra_web_set_tls_pin_ed25519(spki_hex, ed_sig, ed_pk) == 0) {
-    # signature did not verify — yantra_last_error() == YANTRA_ERR_VERIFY
-}
-yantra_web_open("chrome");   # now drives https://grid.example.com:9515, pinned
+- **HTTPS against the system's CAs.** It checks the certificate chain and the
+  host name, the way a browser does, and suits cloud grids whose certificates
+  rotate:
+
+  ```cyrius
+  yantra_web_set_tls(1);
+  ```
+- **A pinned certificate** (below).
+- **Plain HTTP on purpose**, for a grid on a network you trust:
+
+  ```cyrius
+  yantra_web_allow_plaintext(1);
+  ```
+
+To pin, give yantra the endpoint's SPKI hash **signed with sigil**. yantra
+verifies the signature, so a tampered or substituted pin is rejected. It then
+switches the endpoint to HTTPS and enforces the pin on every request. Prefer
+the **bound** form: a descriptor that also names the endpoint and an expiry, all
+under the signature:
+
+```
+yantra-pin-v1
+grid.example.com:9515
+<SPKI SHA-256, 64 hex digits>
+<not_after, Unix seconds>
 ```
 
-There's a hybrid (Ed25519 + ML-DSA-65, post-quantum) variant
-(`yantra_web_set_tls_pin_hybrid`) and the `yantra_mobile_set_tls_pin_*` pair.
-Pinning applies to the WebDriver/Appium path only; `chromium`/CDP is localhost.
+```cyrius
+# desc signed with your trusted Ed25519 key; ed_sig (64B) + ed_pk (32B).
+if (yantra_web_set_tls_pin_bound_ed25519(desc, ed_sig, ed_pk) == 0) {
+    # bad signature, malformed descriptor, or expired — YANTRA_ERR_VERIFY
+}
+yantra_web_open("chrome");   # drives https://grid.example.com:9515, pinned
+```
+
+An open to any other host or port, or after `not_after`, fails with
+`YANTRA_ERR_VERIFY`. The older `yantra_web_set_tls_pin_ed25519(spki_hex, …)`
+signs the bare hash and binds to no endpoint, so it is valid wherever you point
+the session. Each has a hybrid (Ed25519 + ML-DSA-65, post-quantum) variant
+(`…_hybrid`), and every verb here has a `yantra_mobile_…` twin. All of this
+applies to the WebDriver/Appium path; `chromium`/CDP is localhost-only.
 
 ## See also
 

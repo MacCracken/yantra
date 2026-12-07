@@ -2,6 +2,124 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0] - 2026-12-06
+
+Minor release: the four decisions the 1.2.1 audit left for a minor, taken as recommended:
+- real mouse input for CDP clicks;
+- TLS for remote endpoints;
+- pins bound to their endpoint;
+- `text:` as one substring rule on every platform.
+
+The pin stays at cyrius **6.7.18**. Decisions: [ADR 0003](docs/adr/0003-auto-wait-means-actionability.md)
+(1.3.0 amendment), [ADR 0005](docs/adr/0005-remote-endpoints-need-tls.md) and
+[ADR 0006](docs/adr/0006-text-selector-is-a-substring-match.md).
+
+### Breaking
+
+Nothing is renamed or removed. Three behaviour changes can fail an existing test:
+
+- **Plain HTTP to a remote WebDriver or Appium endpoint is refused at open** with
+  `YANTRA_ERR_CONNECT`, before any connection is made. It was used silently, with typed text and
+  page sources in clear.
+  - "This machine" means an IPv4 literal in `127.0.0.0/8`, or `localhost`, which plain HTTP now
+    dials as `127.0.0.1`.
+  - sandhi resolves every other name over DNS, with no `/etc/hosts`. So a name such as
+    `127.attacker.example`, or `::1`, counts as remote.
+  **Migrate:** `yantra_web_set_tls(1)` / `yantra_mobile_set_tls(1)` for HTTPS against the
+  system's CAs, a pin, or `yantra_web_allow_plaintext(1)` / `yantra_mobile_allow_plaintext(1)`
+  to keep plain HTTP on purpose.
+- **`text:` on mobile is a substring match, as on the web.** Android uses
+  `UiSelector().textContains`, iOS `label` / `name` / `value CONTAINS`; through 1.2.1 they were
+  exact. A short `text:` can now match a longer label first (`text:OK` may find "OK Google").
+  **Migrate:** a more specific string, or `@id/` / `~`.
+- **`yantra_click` over CDP is real mouse input.** It sends `Input.dispatchMouseEvent` move,
+  press and release at the checked centre. Through 1.2.1 it was a JS `click()`.
+  - The page now sees trusted events, mousedown / pointerdown / mouseup first, and focus moving.
+    That is what WebDriver and Playwright have always sent.
+  - A page that relied on the untrusted click, for example a handler that ignored `isTrusted`
+    events, now reacts.
+  - The pointer stays where the click left it, as after a user's click or WebDriver's Element
+    Click. A `:hover` menu or tooltip the click opened stays open and can cover the next
+    element, which then fails as "covered by another element".
+  - **Migrate:** `yantra_click_now` keeps the JS `click()`. For a hover overlay, click something
+    neutral first or close the overlay.
+
+### Added
+
+Eight verbs (50 → 58), each with a `yantra_web_…` and a `yantra_mobile_…` form:
+- **`…_set_tls(on)`** — HTTPS without a pin, verified against the system's CAs and the host
+  name. Suits cloud grids, whose certificates rotate. `set_tls(0)` returns to plain HTTP and
+  drops any pin.
+- **`…_allow_plaintext(on)`** — the opt-in for plain HTTP to a remote endpoint.
+- **`…_set_tls_pin_bound_ed25519(desc, sig, pk)` / `…_set_tls_pin_bound_hybrid(...)`** — a
+  sigil-signed descriptor (`yantra-pin-v1`, `host:port`, the SPKI SHA-256, `not_after` in Unix
+  seconds), with the signature covering all of it.
+  - An open to another host or port, or after `not_after`, fails with `YANTRA_ERR_VERIFY`. A
+    machine whose wall clock cannot be read fails closed.
+  - The bare-hash pin verbs stay, unchanged.
+
+### Changed
+
+- **CDP click cost is unchanged.** The press and release are sent right behind the move before
+  any reply is read. Chromium holds a move for the next animation frame, and awaiting it alone
+  cost a frame. A click is 33.3 ms, the same as 1.2.1's JS click and Playwright's.
+- A new internal `Transport.click_now` method carries the `_now` verbs' click: CDP's JS
+  `click()`, WebDriver's Element Click.
+- A click that finds something else at the element's centre sends nothing and waits on, even
+  when a re-check would pass: the cover may already be gone. At the deadline it is
+  NOT_ACTIONABLE, "covered by another element".
+
+### Review
+
+A one-round adversarial review of this diff raised 11 issues: 10 were confirmed and fixed here,
+and 1 was refuted. The serious one: the loopback test accepted any host starting with `127.`. A
+DNS name like `127.attacker.example` would have been dialled in plain HTTP. Loopback is now an
+IPv4 literal that sandhi dials without DNS, plus `localhost`, rewritten to `127.0.0.1`. The others:
+- a bound pin's host could hold URL delimiters that change the port dialled;
+- the open-path refusal rows passed with the refusal deleted;
+- a briefly covered click failed as ACTION instead of waiting;
+- hover persistence went undocumented;
+- an iOS row cut a UTF-8 character;
+- four doc slips.
+
+### Tests
+
+- **`tests/m8.tcyr`** goes from 26 to 83 rows:
+  - bound pins: parsing, host / port / case, a tampered signature, expiry, a bad port, a base64
+    hash, another descriptor version, a bare pin replacing a bound one;
+  - the remote-endpoint rules: loopback detection (`127.` names refused), localhost dialled as
+    127.0.0.1, refusal before any connection on both surfaces (checked by message), `set_tls`,
+    `allow_plaintext`, and a descriptor host cut short at `/`.
+- **`tests/protocol.tcyr`** goes from 92 to 100 rows: the mouse command JSON and the
+  click-point script.
+- **`tests/actionability.tcyr`** goes from 165 to 172 rows:
+  - the `_now` verbs use the transport's no-check click;
+  - a click covered at click time waits on, and fails as covered at the deadline.
+- **e2e:**
+  - The shared web cases prove the click is real input on every backend: `isTrusted`, a
+    mousedown first, and focus moving to a clicked input.
+  - Over CDP, `click_now` stays an untrusted JS click.
+  - Mutation-checked: with the JS click back in `yantra_click`, the three rows fail.
+  - iOS adds a `text:` prefix match.
+
+### Verification
+
+- **Unit tests**, all files: actionability 172, protocol 100, m8 83, cdp_close_once 8, m5 14,
+  cdp_nodelay 6, cdp_http_short_send 4, open_retry_backoff 3, yantra 5, and the fuzz harness.
+- **Static checks and builds:** `cyrius lint --strict` and `fmt --check` are clean. These also
+  pass:
+  - the bundle (3,502 lines) and the raw-include test;
+  - the undefined-function check (23 files plus 3 examples);
+  - the `--win`, `--agnos` and `--aarch64` smoke builds, and the `CYRIUS_DCE=1` build.
+- **Live e2e:**
+  - Chromium over CDP 100/100 and chromedriver 83/83 (Chromium 158).
+  - On ecb: iOS 17/17 (iPhone 17 / iOS 26.5, headless; the `text:` prefix row included) and
+    Safari 83/83 (Safari 27.2; the real-input rows included).
+  - Every unit test file also passes natively on ecb (arm64 macOS), and actionability, protocol
+    and m8 as PE under wine and aarch64 under qemu.
+  - Firefox, WebKit and Android are CI's.
+- **Benchmark:** CDP click (actionable, real input) 33.3 ms, flow 49.8 ms.
+
 ## [1.2.1] - 2026-12-06
 
 Patch release: the P(-1) sweep. Ten independent auditors read 1.2.0 and found 94 distinct

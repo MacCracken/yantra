@@ -48,11 +48,13 @@ fn yantra_web_host(): i64 { return _yantra_web_host; }
 # Pin the WebDriver endpoint cert by a sigil-signed SPKI hash. Verifies the
 # signature (Ed25519, or hybrid Ed25519+ML-DSA-65); on success switches the
 # endpoint to HTTPS and pins every call to it. Returns 1 on a good signature,
-# else 0 (YANTRA_ERR_VERIFY). See src/security.cyr.
+# else 0 (YANTRA_ERR_VERIFY). See src/security.cyr. A bare hash binds to no
+# endpoint; the _bound verbs below bind it to one.
 fn yantra_web_set_tls_pin_ed25519(spki_hex, ed_sig, ed_pk): i64 {
     var pol = yantra_tls_pin_verify_ed25519(spki_hex, ed_sig, ed_pk);
     if (pol == 0) { return 0; }
     _yantra_web_pin_policy = pol;
+    _yantra_web_pin = 0;
     _yantra_web_tls = 1;
     return 1;
 }
@@ -60,7 +62,103 @@ fn yantra_web_set_tls_pin_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk): 
     var pol = yantra_tls_pin_verify_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk);
     if (pol == 0) { return 0; }
     _yantra_web_pin_policy = pol;
+    _yantra_web_pin = 0;
     _yantra_web_tls = 1;
+    return 1;
+}
+
+# ── remote endpoints (1.3.0) ────────────
+# A WebDriver endpoint off this machine must use TLS: a pin (bare or bound), or
+# HTTPS checked against the system's CAs and the host name (set_tls). Plain
+# HTTP to a remote host fails the open with YANTRA_ERR_CONNECT unless the
+# consumer opts in with allow_plaintext. Through 1.2.1 it was used silently,
+# typed text and page sources included. ADR 0005.
+var _yantra_web_plain_ok = 0;
+var _yantra_web_pin = 0;    # a bound pin (YantraPin, src/security.cyr), or 0
+
+# HTTPS for the WebDriver endpoint, verified against the system's CAs (no pin):
+# 1 on; 0 back to plain HTTP, which also drops any pin.
+fn yantra_web_set_tls(on): i64 {
+    if (on == 0) {
+        _yantra_web_tls = 0;
+        _yantra_web_pin_policy = 0;
+        _yantra_web_pin = 0;
+        return 0;
+    }
+    _yantra_web_tls = 1;
+    return 0;
+}
+
+# Allow plain HTTP to a remote WebDriver endpoint (1), or refuse it (0, the
+# default). A loopback endpoint never needs this.
+fn yantra_web_allow_plaintext(on): i64 { _yantra_web_plain_ok = on; return 0; }
+
+# Pin the endpoint by a signed descriptor that names it (host:port) and an
+# expiry (src/security.cyr, "endpoint-bound pins"). On success: HTTPS, pinned,
+# and an open to any other endpoint, or after the expiry, fails with
+# YANTRA_ERR_VERIFY. Returns 1, or 0 with the error set.
+fn yantra_web_set_tls_pin_bound_ed25519(desc, ed_sig, ed_pk): i64 {
+    var p = _yantra_pin_bound(desc, ed_sig, ed_pk, 0, 0, SIG_ALG_ED25519);
+    if (p == 0) { return 0; }
+    return _web_take_pin(p);
+}
+fn yantra_web_set_tls_pin_bound_hybrid(desc, ed_sig, ed_pk, mldsa_sig, mldsa_pk): i64 {
+    var p = _yantra_pin_bound(desc, ed_sig, ed_pk, mldsa_sig, mldsa_pk, SIG_ALG_HYBRID);
+    if (p == 0) { return 0; }
+    return _web_take_pin(p);
+}
+fn _web_take_pin(pin): i64 {
+    var p: YantraPin = pin;
+    _yantra_web_pin = pin;
+    _yantra_web_pin_policy = p.policy;
+    _yantra_web_tls = 1;
+    return 1;
+}
+
+# ASCII case-insensitive equality of two cstrs.
+fn _yantra_ieq(a, b): i64 {
+    var n = strlen(a);
+    if (strlen(b) != n) { return 0; }
+    for (var i = 0; i < n; i = i + 1) {
+        var x = load8(a + i);
+        var y = load8(b + i);
+        if (x >= 65 && x <= 90) { x = x + 32; }
+        if (y >= 65 && y <= 90) { y = y + 32; }
+        if (x != y) { return 0; }
+    }
+    return 1;
+}
+
+# 1 for an endpoint on this machine that sandhi reaches without DNS: an IPv4
+# literal in 127.0.0.0/8, or "localhost", which plain HTTP dials as 127.0.0.1
+# (_wd_base_url). sandhi looks every other name up in DNS, with no /etc/hosts,
+# so a name that merely starts with "127." (127.attacker.example) or a DNS
+# answer for "localhost" could send the traffic anywhere; and ::1 goes to DNS
+# too. Through 1.3.0's review this tested a "127." prefix. ADR 0005.
+fn _yantra_is_loopback(host): i64 {
+    if (host == 0) { return 1; }
+    if (_yantra_ieq(host, "localhost") == 1) { return 1; }
+    var ip = sandhi_net_parse_ipv4(host);
+    if (ip != 0 - 1 && (ip & 255) == 127) { return 1; }
+    return 0;
+}
+
+# 1 when the endpoint may be opened; else 0 with the error set: VERIFY for a
+# bound pin that names another endpoint or has expired, CONNECT for plain HTTP
+# to a remote host without the opt-in.
+fn _yantra_endpoint_ok(host, port, tls, plain_ok, pin): i64 {
+    if (pin != 0) {
+        var p: YantraPin = pin;
+        if (_yantra_ieq(host, p.host) == 0 || port != p.port) {
+            _yantra_set_err(YANTRA_ERR_VERIFY, "the TLS pin is bound to another endpoint");
+            return 0;
+        }
+        if (_yantra_pin_current(pin) == 0) { return 0; }
+    }
+    if (tls == 0 && plain_ok == 0 && _yantra_is_loopback(host) == 0) {
+        _yantra_set_err(YANTRA_ERR_CONNECT, "a remote endpoint needs TLS (a pin or set_tls), or allow_plaintext");
+        return 0;
+    }
     return 1;
 }
 
@@ -205,6 +303,15 @@ fn _yantra_wait_act(session, sel, mode, op, arg): i64 {
         var el = _yantra_wait_until(session, sel, mode, deadline);
         if (el == 0) { return 0; }
         var r = _yantra_op(t, op, el, arg);
+        if (r == _YANTRA_OP_MISSED) {
+            # The click found something else at the element's centre and sent
+            # nothing: covered after its check passed. Wait on, as for a cover.
+            if (clock_now_ms() >= deadline) { _yantra_wait_fail(_YANTRA_CK_OBSCURED); break; }
+            _yantra_sleep_ms(pause);
+            pause = pause * 2;
+            if (pause > _YANTRA_RETRY_MAX_MS) { pause = _YANTRA_RETRY_MAX_MS; }
+            continue;
+        }
         if (r != 0) { return r; }
         if (clock_now_ms() >= deadline) { break; }
         # The re-check costs a round trip even where the mode's own check is free
@@ -235,7 +342,9 @@ fn _yantra_click_when(session, selector, mode, what): i64 {
     return r;
 }
 
-# One locate, no checks, then click: the `_now` opt-out. A failed click is
+# One locate, no checks, then click: the `_now` opt-out (over CDP a JS click(),
+# which reaches an element a user could not; 1.3.0's real input is for the
+# auto-wait click). A failed click is
 # named by one more look at the element: NO_ELEMENT when it is not there (over
 # CDP, whose locate cannot tell; it read "click failed"), ACTION when it is.
 fn _yantra_click_now(session, selector, what): i64 {
@@ -243,7 +352,7 @@ fn _yantra_click_now(session, selector, what): i64 {
     var el = t.locate(selector);
     if (el == 0) { _yantra_wait_fail(_YANTRA_CK_NONE); return 0; }
     if (el < 0) { _yantra_wait_fail(0 - el); return 0; }
-    var r = t.click(el);
+    var r = t.click_now(el);
     if (r == 0) {
         var ck = t.check(el, _YANTRA_MODE_PRESENT);
         if (ck == _YANTRA_CK_READY) { _yantra_set_err(YANTRA_ERR_ACTION, what); }
@@ -337,6 +446,9 @@ fn _yantra_wd_open(port, caps, budget_ms, what): i64 {
 
 # Open a WebDriver browser session. Returns a registered session or 0.
 fn _web_wd_open(port, caps): i64 {
+    if (_yantra_endpoint_ok(_yantra_web_host, port, _yantra_web_tls, _yantra_web_plain_ok, _yantra_web_pin) == 0) {
+        return 0;
+    }
     _wd_set_endpoint(_yantra_web_host, _yantra_web_tls, _yantra_web_pin_policy);
     var wd = _yantra_wd_open(port, caps, _WD_OPEN_MS, "WebDriver session create failed");
     if (wd == 0) { return 0; }

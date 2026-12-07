@@ -80,7 +80,7 @@ are built for you; you only call setters for the per-run knobs above.
 | `AppiumBy.ID` / resource-id | `@id/<resource-id>` |
 | `AppiumBy.ACCESSIBILITY_ID` | `~<label>` |
 | `AppiumBy.XPATH` | the XPath itself, e.g. `//android.widget.Button` (a selector that starts with `/` is XPath, the `/` included) |
-| `AppiumBy.ANDROID_UIAUTOMATOR` (text) | `text:<value>` — exact text (Android `UiSelector().text`; iOS: label, name or value equals `<value>`) |
+| `AppiumBy.ANDROID_UIAUTOMATOR` (text) | `text:<value>` — the first element whose text contains `<value>`, case-sensitive (Android `UiSelector().textContains`; iOS: label, name or value contains `<value>`). An exact `UiSelector().text(...)` has no `text:` form; use `@id/` or `~` when a substring is ambiguous |
 
 ```python
 driver.find_element(AppiumBy.ACCESSIBILITY_ID, "Add").click()

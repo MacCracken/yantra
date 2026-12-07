@@ -41,10 +41,10 @@ etc.). That's the "own the transport, bring the target" trade.
 | Playwright | yantra |
 |------------|--------|
 | `await page.goto(url)` | `yantra_navigate(s, url)` |
-| `await page.click(sel)` | `yantra_click(s, sel)` |
+| `await page.click(sel)` | `yantra_click(s, sel)` (real mouse input, as Playwright's: trusted events, mousedown first, focus moves) |
 | `await page.fill(sel, text)` | `yantra_type(s, sel, text)` (replaces the value, like `fill`) |
 | `await page.locator(sel).click()` | `yantra_click(s, sel)` |
-| `await page.click(sel, {force:true})` | `yantra_click_now(s, sel)` (no actionability wait) |
+| `await page.click(sel, {force:true})` | `yantra_click_now(s, sel)` (no actionability wait; over CDP a JS `click()`, so it also reaches an element that is covered) |
 | `page.url()` | `yantra_url(s)` |
 | `await page.locator(sel).innerText()` | `yantra_text(s, sel)` |
 | `await page.locator(sel).getAttribute(name)` | `yantra_attr(s, sel, name)` |
