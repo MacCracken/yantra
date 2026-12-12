@@ -2,6 +2,35 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.1] - 2026-12-12
+
+An `alloc_reset()` empties the session registry. **Pin: cyrius 6.7.19** (was 6.7.18): the registry uses 6.7.19's
+`_alloc_unscoped` and the cx / agnos heap-reset counts. The public API is unchanged.
+
+### Fixed
+
+- **The session registry no longer writes into the program's memory after `alloc_reset()`.** Its slot array was
+  `alloc()`'d once and kept, so a reset zeroed it and handed its memory to the program's next allocations while
+  `_yantra_register` still wrote there; and its entries named sessions the same reset had freed, which
+  `yantra_teardown_all` would then have closed. The decision (the cyrius maintainer, 2026-12-12): **a reset empties
+  the registry.** The array is now memory no reset or `alloc_push` scope takes — a private mapping natively, the
+  global heap on cx / agnos — and every reader (`_yantra_register`, `_yantra_unregister`,
+  `yantra_open_session_count`, `yantra_teardown_all`) asks `_yantra_reg_live()` first: when a reset has happened
+  since the array was taken, the registry is forgotten and the next registration starts a new one. A reset is
+  seen natively through an 8-byte global-heap sentinel holding a magic tied to its own address (a reset zeroes and
+  re-issues that memory), and on cx / agnos through the heap's reset count. A program that resets the heap
+  closes its sessions first; a session left open across a reset is no longer torn down by `yantra_exit`. Found by
+  cyrius 6.7.19's iotls lane (cyrius
+  `docs/development/issues/2026-12-11-niyama-matcher-memos-do-not-survive-alloc-reset.md`, its second half).
+  Rows: `tests/m5.tcyr` R1 – R4 (register two stand-in handles, reset, plant 64 KiB: the registry reads empty, a
+  registration starts a new one, no planted word changed, unregister empties it); at 1.3.0 three of them fail
+  (the stale array read the plant as 64 sessions); 23 / 23.
+
+### Changed
+
+- The pin moves to cyrius 6.7.19, and `lib/` is re-synced to its snapshot (`cyrius lib sync --full`;
+  `cyrius.lock` re-locked).
+
 ## [1.3.0] - 2026-12-06
 
 Minor release: the four decisions the 1.2.1 audit left for a minor, taken as recommended:

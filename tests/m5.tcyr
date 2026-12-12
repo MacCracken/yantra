@@ -60,6 +60,27 @@ fn main() {
     yantra_trace_enable(0);
     assert(yantra_last_error_str() != 0, "last_error_str is non-null");
 
+    # 1.3.1: an alloc_reset() empties the session registry (the cyrius maintainer's decision, 2026-12-12). The slot
+    # array was alloc()'d once and kept, so a reset handed its memory to the program while _yantra_register still
+    # wrote there, and its entries named sessions the reset freed. Registered here with stand-in handles (never
+    # dereferenced: no teardown runs on them). cyrius issues/2026-12-11-niyama-matcher-memos-do-not-survive-alloc-reset.md.
+    var fake_a = 0x1000;
+    var fake_b = 0x2000;
+    assert_eq(_yantra_register(fake_a), 1, "R1 register a stand-in handle");
+    assert_eq(_yantra_register(fake_b), 1, "R1 and a second");
+    assert_eq(yantra_open_session_count(), 2, "R1 two registered");
+    alloc_reset();
+    var plant = alloc(65536);
+    assert(plant != 0, "R2 a plant where the heap restarts");
+    memset(plant, 0x55, 65536);
+    assert_eq(yantra_open_session_count(), 0, "R2 after alloc_reset() the registry is empty");
+    assert_eq(_yantra_register(fake_a), 1, "R3 a registration after the reset starts a new registry");
+    assert_eq(yantra_open_session_count(), 1, "R3 one registered");
+    var hit = 0;
+    for (var k = 0; k < 65536; k = k + 8) { if (load64(plant + k) != 0x5555555555555555) { hit = hit + 1; } }
+    assert_eq(hit, 0, "R3 the registry wrote no planted word");
+    _yantra_unregister(fake_a);
+    assert_eq(yantra_open_session_count(), 0, "R4 unregistered: empty");
     return assert_summary();
 }
 

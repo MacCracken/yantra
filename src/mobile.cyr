@@ -314,7 +314,7 @@ fn yantra_mobile_source(session): i64 {
 # down even if a test bailed early. yantra has no atexit hook to lean on, so
 # call this explicitly (or use yantra_exit). `yantra_close` zeroes each slot.
 fn yantra_teardown_all(): i64 {
-    if (_yantra_sessions == 0) { return 0; }
+    if (_yantra_reg_live() == 0) { return 0; }
     for (var i = 0; i < _yantra_reg_cap; i = i + 1) {
         var s = load64(_yantra_sessions + i * 8);
         if (s != 0) { yantra_close(s); }

@@ -6,6 +6,9 @@
 
 ## Version
 
+**1.3.1** — 2026-12-12. An `alloc_reset()` empties the session registry (its array off the reset heap; a reset
+forgets it). Pin cyrius 6.7.19. Before it:
+
 **1.3.0** — 2026-12-06. Pin unchanged (cyrius 6.7.18). The four decisions the 1.2.1 audit left
 for a minor.
 - **CDP clicks are real input** (ADR 0003, 1.3.0 amendment): `yantra_click` sends
