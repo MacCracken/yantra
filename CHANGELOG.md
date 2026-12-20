@@ -2,6 +2,28 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.2] - 2026-12-20
+
+`yantra_exit` ends the process: on agnos, and once a thread has started. **Pin: cyrius 6.7.24** (was 6.7.19). The
+public API is unchanged.
+
+### Fixed
+
+- **`yantra_exit(code)` did not always end the program.** It tore the sessions down and then issued a raw
+  `syscall(60, code)`: x86 Linux's `exit(2)`, which ends only the calling thread, so a program that had started a
+  thread kept running with its main thread gone; and on agnos 60 is another call (`SYS_WINSIZE`), so `yantra_exit`
+  returned and the program went on past it. It now exits through `sys_exit_group(code)`, the stdlib's process exit
+  on every target. A single-threaded program on Linux, macOS, Windows or cx exits as before. Found by cyrius
+  6.8.0's slot-open review (the agnos half read from the generated code, not run on agnos). Rows:
+  `tests/exit_ends_process.tcyr` (a forked child starts a thread that never ends and calls `yantra_exit(7)`: it ends
+  within 5 s with 7; at 1.3.1 R1 and R2 fail and the child is killed), and cyrius's agnos gate, which checks the exit
+  a program built for agnos emits for `yantra_exit`.
+
+### Changed
+
+- The pin moves to cyrius 6.7.24, and `lib/` is re-synced to its snapshot (`cyrius lib sync --full --relock`;
+  `cyrius.lock` re-locked, 124 files).
+
 ## [1.3.1] - 2026-12-12
 
 An `alloc_reset()` empties the session registry. **Pin: cyrius 6.7.19** (was 6.7.18): the registry uses 6.7.19's

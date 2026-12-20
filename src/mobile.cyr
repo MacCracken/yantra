@@ -325,8 +325,12 @@ fn yantra_teardown_all(): i64 {
 # Tear down all open sessions, then exit with `code`. Use in place of
 # `syscall(60, code)` so leaked sessions are always closed, pass or fail:
 #   var rc = run_test(); yantra_exit(rc);
+# The exit is sys_exit_group, the stdlib's process exit on every target. The raw syscall(60, ..) it
+# replaces was x86 Linux's exit(2): it ended only the calling thread, so a program that had started
+# one never exited, and agnos read 60 as another call (SYS_WINSIZE), so yantra_exit returned there.
+# CHANGELOG [1.3.2]
 fn yantra_exit(code): i64 {
     yantra_teardown_all();
-    syscall(60, code);
+    sys_exit_group(code);
     return code;
 }

@@ -6,6 +6,9 @@
 
 ## Version
 
+**1.3.2** — 2026-12-20. `yantra_exit` ends the process (`sys_exit_group`): on agnos it returned, and with a thread started
+it ended only the caller. Pin cyrius 6.7.24. Before it:
+
 **1.3.1** — 2026-12-12. An `alloc_reset()` empties the session registry (its array off the reset heap; a reset
 forgets it). Pin cyrius 6.7.19. Before it:
 
