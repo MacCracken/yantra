@@ -27,6 +27,10 @@ its next allocations:
   (`yantra_last_error_str`) survives too.
 - **A closed session gives its memory back.** An open and close leaves 34 KB over CDP (was 100 KB)
   and 19 KB over WebDriver (was 365 KB).
+- **One gap is left, as in 1.3.2: HTTPS after `alloc_reset()`.** Once a program has had a session
+  over TLS, a remote session opened after an `alloc_reset()` crashes, because sandhi
+  keeps its idle TLS connection memory on the heap (a sandhi defect). Local drivers, CDP, and
+  `alloc_push` scopes around the steps of a TLS session are not affected.
 
 Answers:
 - **`yantra_close` and `yantra_exit` end when a WebDriver or Appium driver has stalled.** The
@@ -39,7 +43,8 @@ Answers:
 - **A CDP reply that takes more than 30 s no longer ends the session.** The verb fails as before,
   the late reply is skipped, and the next verb works.
 - **A link broken over two lines can be clicked,** on every web backend. It was refused as "covered
-  by another element", because the centre of its box is on neither piece
+  by another element", because the centre of its box is on neither piece. A WebDriver driver clicks
+  the first piece, so there the click waits while that one is covered
   ([ADR 0003](docs/adr/0003-auto-wait-means-actionability.md), 1.3.3 amendment).
 - **The verb after a JS dialog answers right over WebDriver** (Chrome, Firefox, WebKit), as over
   CDP. The driver failed that one command with "unexpected alert open": `yantra_eval_str` and
@@ -68,11 +73,11 @@ Answers:
 
 ### Tests
 
-- New, offline: `tests/kept_memory.tcyr` (82 rows), `tests/wd_fake_driver.tcyr` (36, against a
+- New, offline: `tests/kept_memory.tcyr` (89 rows), `tests/wd_fake_driver.tcyr` (36, against a
   forked fake driver) and `tests/cdp_reply_wait.tcyr` (21). `actionability` grows to 176,
-  `protocol` to 114, `m8` to 84. Each fix has rows that fail on 1.3.2.
+  `protocol` to 115, `m8` to 84. Each fix has rows that fail on 1.3.2.
 - The shared live cases gain the wrapped link, the dialog, the cut character and the many events.
-  Live: Chromium 141 over CDP 123/123 (ecb) and Firefox 161 101/101 (Raspberry Pi). The offline
+  Live: Chromium 141 over CDP 126/126 (ecb) and Firefox 161 104/104 (Raspberry Pi). The offline
   suite passes on both machines. chromedriver, WebKit, Safari, Android and iOS were not run; their
   CI jobs are the first to run the new rows, the dialog rows on chromedriver and WebKit among them.
 

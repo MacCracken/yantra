@@ -10,8 +10,9 @@
 `alloc_push` scopes (page scripts, session arenas, hosts, TLS pins); a WebDriver close is bounded and goes out under
 the session's own pin; a CDP command waits by time alone and a late reply leaves the session open; wrapped links,
 the verb after a dialog and half-character text are right. The four "Repair after cyrius fixes" workarounds are
-undone (`src/protocol/transport.cyr` is gone). E2E: Chromium 141 (CDP) 123/123 on ecb, Firefox 161 101/101 on pi;
-the other backends in CI. See CHANGELOG. Before it:
+undone (`src/protocol/transport.cyr` is gone). E2E: Chromium 141 (CDP) 126/126 on ecb, Firefox 161 104/104 on pi;
+the other backends in CI. Open upstream: after `alloc_reset()` a later TLS session crashes in sandhi. See CHANGELOG.
+Before it:
 
 **1.3.2** — 2026-12-20. `yantra_exit` ends the process (`sys_exit_group`): on agnos it returned, and with a thread started
 it ended only the caller. Pin cyrius 6.7.24. Before it:
@@ -377,8 +378,8 @@ backends stubbed pending transport-layer depth.
 
 | Platform | Protocol | Status |
 |----------|----------|--------|
-| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 123/123 against headless Chromium 141 (1.3.3) |
-| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 101/101 against Firefox 161 (1.3.3) |
+| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 126/126 against headless Chromium 141 (1.3.3) |
+| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 104/104 against Firefox 161 (1.3.3) |
 | WebKit (WebKitGTK) | W3C WebDriver | **LIVE (M2)** — `yantra_web_open("webkit")`, same WebDriver wire as Firefox |
 | Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 83/83 on ecb (Safari 27.2, 2026-12-06, 1.3.0); gating `e2e-safari` CI job. Quit Safari before a local run: safaridriver must launch it ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
 | Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 83/83 against chromedriver 158 (1.3.0) |
@@ -518,13 +519,13 @@ before the src modules, for `security.cyr`).
   - the selector translation for web, Android and iOS, and the builders' escaping.
 
   Its mutations are listed in its header.
-- `tests/kept_memory.tcyr` (**82/82**, 1.3.3) — what yantra keeps survives `alloc_reset()` and a dropped
+- `tests/kept_memory.tcyr` (**89/89**, 1.3.3) — what yantra keeps survives `alloc_reset()` and a dropped
   `alloc_push` scope: page scripts, session arenas, settings, pins, the last error's message.
 - `tests/wd_fake_driver.tcyr` (**36/36**, 1.3.3) — a WebDriver session against a forked fake driver: opened
   inside a scope, closed on a stalled driver, 17 pinned endpoints, the heap an open and close leaves.
 - `tests/cdp_reply_wait.tcyr` (**21/21**, 1.3.3) — how a CDP command waits: a reply behind 1500 events, a late
   one, one that is not whole.
-- `tests/protocol.tcyr` (**114/114**, 1.2.1; 1.3.0 adds the mouse command and click point, 1.3.3 the
+- `tests/protocol.tcyr` (**115/115**, 1.2.1; 1.3.0 adds the mouse command and click point, 1.3.3 the
   capabilities and mended JSON) — the protocol layer, offline:
   - CDP: the escaped-size pass, raw reply ids, dialog events, discovery parsing;
   - JS wrapping for eval;
@@ -538,7 +539,7 @@ before the src modules, for `security.cyr`).
   an `undefined function` warning. A test that includes
   `src/web.cyr` / `src/mobile.cyr` includes `src/security.cyr` ahead of them, in the
   `[lib] modules` order.
-- `tests/e2e/chromium-smoke.tcyr` — M1 acceptance E2E. **Passing (123/123** in 1.3.3; 48 in 1.2.0;
+- `tests/e2e/chromium-smoke.tcyr` — M1 acceptance E2E. **Passing (126/126** in 1.3.3; 48 in 1.2.0;
   1.2.1 adds a refused URL, two sessions on two pages, and a closed session)
   against live headless Chromium (158; 141 in 1.3.3): open → navigate → url → type (value
   round-trips) → click (checkbox toggles) → click_now → close, all over CDP
@@ -553,7 +554,7 @@ before the src modules, for `security.cyr`).
   - a button under an overlay removed after 600 ms;
   - a never-visible button (NOT_ACTIONABLE "hidden" at ~5 s);
   - the four element-state verbs and decoded `eval_str`;
-  - 1.3.3: a link broken over two lines, bare and covered; a script behind 2000 events (CDP); the
+  - 1.3.3: a link broken over two lines, bare, covered, and under a cover that goes; a script behind 2000 events (CDP); the
     verb after a dialog (not Safari) and half of a UTF-16 pair (Chromium, Firefox), called by the
     smokes themselves;
   - 1.2.1: the `/xpath`, `text:` and `@id/` selectors with quotes; replace-on-type
