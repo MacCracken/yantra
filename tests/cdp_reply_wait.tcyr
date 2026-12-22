@@ -1,6 +1,6 @@
 # tests/cdp_reply_wait.tcyr — how long a CDP command waits for its reply, offline
 # (no browser needed). Linux and macOS: the test holds the browser's end of a
-# socket pair and queues the frames the browser would send.
+# socket pair and sends the frames the browser would.
 #
 # Through 1.3.2 the wait gave up after 1000 frames, events included, so a script
 # or click that made the page emit more was reported as failed although it ran;
@@ -85,8 +85,14 @@ fn case_many_events(): i64 {
     var n = 0;
     for (var i = 0; i < 1500; i = i + 1) { n = b_frame(b, n, "{\"method\":\"Page.frameAttached\",\"params\":{}}"); }
     n = b_reply(b, n, 1, "done");
-    assert_eq(sys_write(load64(&peer), b, n), n, "the browser sent them all");
+    # From a child: they are more than a socket holds unread on macOS.
+    var pid = sys_fork();
+    if (pid == 0) { sys_exit_group(sock_send_all(load64(&peer), b, n) != n); }
     reads(cdp, "done", "the reply is read");
+    var st[8];
+    store64(&st, 0);
+    sys_waitpid(pid, &st, 0);
+    assert_eq(WEXITSTATUS(load32(&st)), 0, "the browser had sent them all");
     cdp_close(cdp);
     sys_close(load64(&peer));
     return 0;
