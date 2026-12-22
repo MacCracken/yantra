@@ -816,3 +816,21 @@ fn _wd_sel_value(a, sel, platform): i64 {
     store8(b + o, 0);
     return b;
 }
+
+# ── the Transport impl (src/main.cyr) ────────────
+# The element reference is the W3C element id from `locate` (one find). The
+# handle's platform picks the locator dialect.
+impl Transport for YantraWd {
+    fn navigate(self, url): i64 { return wd_navigate(self, url); }
+    fn url(self): i64 { return wd_url(self); }
+    fn eval_str(self, js): i64 { return wd_eval_str(self, js); }
+    fn eval_bool(self, js): i64 { return wd_eval_bool(self, js); }
+    fn locate(self, sel): i64 { return wd_locate(self, sel); }
+    fn check(self, el, mode): i64 { return wd_check(self, el, mode); }
+    fn click(self, el): i64 { return wd_click(self, el); }
+    fn click_now(self, el): i64 { return wd_click(self, el); }
+    fn send_keys(self, el, text): i64 { return wd_send_keys(self, el, text); }
+    fn text(self, el): i64 { return wd_text(self, el); }
+    fn attr(self, el, name): i64 { return wd_attr(self, el, name); }
+    fn close(self): i64 { return wd_close(self); }
+}

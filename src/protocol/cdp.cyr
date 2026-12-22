@@ -16,7 +16,7 @@
 # values). Replies are parsed with bayan's tree parser (json_v_parse_buf_a /
 # bayan_json_v_obj_get_by_cstr). The string builders and escapers below, the web
 # selector translation and the shared page check are used by every later module
-# (webdriver, transport, web, mobile).
+# (webdriver, web, mobile).
 
 # ── small string helpers (shared by every later module) ────────────
 
@@ -1171,4 +1171,22 @@ fn _cdp_js_check(a, sel, mode): i64 {
     o = _cdp_b_cstr(buf, o, ")})()");
     store8(buf + o, 0);
     return buf;
+}
+
+# ── the Transport impl (src/main.cyr) ────────────
+# The element reference is the selector: `locate` costs no round trip, and
+# `check` answers _YANTRA_CK_NONE when nothing matches (or DEAD / BADSEL).
+impl Transport for YantraCdp {
+    fn navigate(self, url): i64 { return cdp_navigate(self, url); }
+    fn url(self): i64 { return cdp_eval_str(self, "location.href"); }
+    fn eval_str(self, js): i64 { return cdp_eval_str(self, js); }
+    fn eval_bool(self, js): i64 { return cdp_eval_bool(self, js); }
+    fn locate(self, sel): i64 { return sel; }
+    fn check(self, el, mode): i64 { return cdp_check(self, el, mode); }
+    fn click(self, el): i64 { return cdp_click(self, el); }
+    fn click_now(self, el): i64 { return cdp_click_js(self, el); }
+    fn send_keys(self, el, text): i64 { return cdp_type(self, el, text); }
+    fn text(self, el): i64 { return cdp_text(self, el); }
+    fn attr(self, el, name): i64 { return cdp_attr(self, el, name); }
+    fn close(self): i64 { return cdp_close(self); }
 }

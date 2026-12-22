@@ -12,14 +12,13 @@
 # Mobile (Appium) opens in mobile.cyr and drives elements through these verbs.
 #
 # Every verb dispatches through the session's `dyn Transport`
-# (src/protocol/transport.cyr): CDP evaluates page JS over Runtime.evaluate,
+# (src/main.cyr): CDP evaluates page JS over Runtime.evaluate,
 # WebDriver finds W3C elements and acts on them. Both share the auto-wait loop
 # below.
 #
 # No `include` directives (see cdp.cyr header) — concatenated into the bundle,
 # resolved by the consumer / the link-check program. Depends on main.cyr,
-# runtime.cyr, security.cyr, cdp.cyr, webdriver.cyr and transport.cyr (all
-# precede it).
+# runtime.cyr, security.cyr, cdp.cyr and webdriver.cyr (all precede it).
 
 # Connection ports. 0 for the WebDriver port means "use the per-browser
 # default" (chromedriver 9515, geckodriver/webkitwebdriver 4444, safaridriver

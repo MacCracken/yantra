@@ -100,18 +100,6 @@ All four items landed in 1.2.0 and are struck (git history keeps the text):
 Workarounds that 1.2.0 carries for cyrius 6.7.18 gaps. Undo each one in the release that
 moves the pin to the cyrius version that fixes it, and strike the item here.
 
-- **Each `impl Transport` back beside its protocol.** `cyrius lint` checks one module
-  alone, and refuses an `impl` whose trait another module declares. So the trait, the
-  session struct and both impls (CDP, WebDriver) share `src/protocol/transport.cyr`. Once
-  lint accepts the cross-module shape:
-  - move `impl Transport for YantraCdp` into `cdp.cyr`, and the `YantraWd` impl into
-    `webdriver.cyr`;
-  - move the trait and `YantraSession` to `main.cyr`;
-  - drop `transport.cyr` from `[lib] modules` and from every include list (tests,
-    `tests/e2e/`, `programs/`);
-  - update ADR 0004 and the module notes in CLAUDE.md / state.md.
-
-  cyrius `docs/development/issues/2026-12-06-lint-refuses-impl-of-a-sibling-module-trait.md`.
 - **`_yantra_t` returns the dyn field directly.** cyrius refuses `return s.t;` for a
   `dyn` field, although its guide lists a field as a return source. So `_yantra_t`
   (`transport.cyr`) copies the field into a local first. Once fixed, write

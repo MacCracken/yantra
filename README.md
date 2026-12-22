@@ -38,14 +38,13 @@ yantra_tap(session, "@id/login_button");
 
 ## Modules
 
-- `src/main.cyr` — selector convention, session layout, check modes
+- `src/main.cyr` — selector convention, the `Transport` trait every verb dispatches through ([ADR 0004](docs/adr/0004-transport-trait.md)), session layout, check modes
 - `src/runtime.cyr` — structured errors, session registry (auto-teardown), tracing, retry
 - `src/security.cyr` — sigil-verified TLS cert pins for remote WebDriver / Appium endpoints
 - `src/web.cyr` — browser verbs, the auto-wait loop, the element-state verbs
 - `src/mobile.cyr` — mobile verbs (Android via UiAutomator2; iOS via XCUITest, both through Appium)
-- `src/protocol/cdp.cyr` — Chrome DevTools Protocol (WebSocket frames, page JS)
-- `src/protocol/webdriver.cyr` — W3C WebDriver (and Appium) over the stdlib `sandhi` RPC layer
-- `src/protocol/transport.cyr` — the `Transport` trait every verb dispatches through, and its CDP / WebDriver impls ([ADR 0004](docs/adr/0004-transport-trait.md))
+- `src/protocol/cdp.cyr` — Chrome DevTools Protocol (WebSocket frames, page JS) and its `Transport` impl
+- `src/protocol/webdriver.cyr` — W3C WebDriver (and Appium) over the stdlib `sandhi` HTTP client, and its `Transport` impl
 
 ## Status
 

@@ -78,3 +78,15 @@ it.
   compiler checking that each impl has every method with the right arity.
 - **Each impl in its own protocol module** (the natural layout). Chosen as the target, but
   deferred until cyrius's lint accepts it, because yantra's CI lints every module alone.
+
+## Amendment — 1.3.3
+
+**Each impl is beside its protocol**, the layout this decision wanted. cyrius's lint accepts an
+`impl` whose trait another module declares since 6.7.20, so:
+
+- the trait, `YantraSession`, `_yantra_session_new` and `_yantra_t` are in `src/main.cyr`;
+- `impl Transport for YantraCdp` is in `cdp.cyr`, the `YantraWd` impl in `webdriver.cyr`;
+- `src/protocol/transport.cyr` is gone from `[lib] modules` and every include list.
+
+A new protocol is one new file under `src/protocol/`, with its impl. The last two Negative points
+above no longer hold.

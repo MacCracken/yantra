@@ -1,14 +1,12 @@
 # yantra — library entry point.
 #
 # This file holds the primitives every backend shares: the Selector
-# convention, the Session layout, and the check modes and answers the
-# Transport trait (src/protocol/transport.cyr) speaks. Keep it free of
-# top-level `main()` / syscall(60) — yantra is a
-# LIBRARY. `cyrius distlib` concatenates the `[lib] modules` (this file
+# convention, the Transport trait with the check modes and answers it speaks,
+# and the Session. Keep it free of top-level `main()` / syscall(60) — yantra is
+# a LIBRARY. `cyrius distlib` concatenates the `[lib] modules` (this file
 # first) into `dist/yantra.cyr`, which downstream `.tcyr` files include.
 # See [docs/adr/0001-yantra-is-a-library-not-a-framework.md] for the shape
-# decision and [docs/adr/0004-transport-trait.md] for the dispatch
-# (src/protocol/transport.cyr).
+# decision and [docs/adr/0004-transport-trait.md] for the dispatch.
 
 # --- Selector ---------------------------------------------------------------
 # Selectors address UI elements. String-based, with a prefix hint:
@@ -26,10 +24,33 @@
 # own query shape.
 
 # --- Transport --------------------------------------------------------------
-# The `Transport` trait, the session struct that holds one, and the CDP and
-# WebDriver impls live in src/protocol/transport.cyr (after both protocol
-# modules in the `[lib] modules` order). The check modes and answers below are
-# what its `check` method speaks.
+# What a protocol backend does for the public verbs. CDP (protocol/cdp.cyr) and
+# W3C WebDriver / Appium (protocol/webdriver.cyr) each implement it, beside
+# their protocol; a session holds its backend as a `dyn Transport`, so a verb in
+# web.cyr / mobile.cyr is written once and a new protocol is a new file under
+# src/protocol/ with its impl, not a new branch in every verb. ADR 0004.
+#
+# An element reference (`el`) is whatever the transport addresses elements by:
+# the selector itself for CDP, the W3C element id for WebDriver. `locate` makes
+# one attempt (no waiting); web.cyr owns the auto-wait loop. `check` answers one
+# _YANTRA_CK_* (below) for a `_YANTRA_MODE_*`. Both say when waiting cannot help
+# (1.2.1): `check` answers _YANTRA_CK_DEAD or _YANTRA_CK_BADSEL, and `locate`
+# returns the negated answer, so the wait stops at once.
+
+trait Transport {
+    fn navigate(self, url): i64;          # 1 on success
+    fn url(self): i64;                    # current URL cstr, or 0
+    fn eval_str(self, js): i64;           # a bare JS expression's string value, or 0
+    fn eval_bool(self, js): i64;          # a bare JS expression's truth, 1/0
+    fn locate(self, sel): i64;            # an element reference, 0, or 0 - a fatal _YANTRA_CK_*
+    fn check(self, el, mode): i64;        # one _YANTRA_CK_* answer for `el` under `mode`
+    fn click(self, el): i64;              # 1 on success: the auto-wait verbs' click (real input)
+    fn click_now(self, el): i64;          # 1 on success: the _now verbs' click, with no checks
+    fn send_keys(self, el, text): i64;    # 1 on success
+    fn text(self, el): i64;               # rendered text cstr, or 0
+    fn attr(self, el, name): i64;         # attribute value cstr, or 0 when absent
+    fn close(self): i64;
+}
 
 # Check modes (what an action needs before it may act) and answers. Private:
 # the public surface is the verbs and YANTRA_ERR_NOT_ACTIONABLE.
@@ -69,13 +90,33 @@ const _YANTRA_OP_MISSED   = 0 - 1;
 #   +8   backend   (ptr to the protocol handle: a YantraCdp or a YantraWd)
 #   +16  flags     (YANTRA_FLAG_AUTOWAIT)
 #   +24  transport (YANTRA_TP_CDP / YANTRA_TP_WD)
-#   +32  the backend as a `dyn Transport` (data word, vtable) — see
-#        `YantraSession` in src/protocol/transport.cyr
+#   +32  the backend again, as its `dyn Transport` (data word, vtable)
 const YANTRA_KIND_WEB    = 1;
 const YANTRA_KIND_MOBILE = 2;
 const YANTRA_FLAG_AUTOWAIT = 1;
 const YANTRA_TP_CDP = 1;
 const YANTRA_TP_WD  = 2;
+
+struct YantraSession { kind; backend; flags; tp; t: dyn Transport; }
+
+# A new session with auto-wait on, holding `t` (the same handle as `backend`,
+# typed as the Transport it implements).
+fn _yantra_session_new(kind, tp, backend, t: dyn Transport): i64 {
+    var s: YantraSession = alloc(sizeof(YantraSession));
+    s.kind = kind;
+    s.backend = backend;
+    s.flags = YANTRA_FLAG_AUTOWAIT;
+    s.tp = tp;
+    s.t = t;
+    return s;
+}
+
+# The session's transport.
+fn _yantra_t(session): dyn Transport {
+    var s: YantraSession = session;
+    var t: dyn Transport = s.t;   # `return s.t;` was refused by cyrius 6.7.18
+    return t;
+}
 
 fn yantra_session_kind(s)    { return load64(s); }
 fn yantra_session_backend(s) { return load64(s + 8); }

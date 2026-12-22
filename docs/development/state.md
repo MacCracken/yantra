@@ -431,9 +431,9 @@ WebDriver), M3 (Android Appium), M4 (iOS XCUITest).
 
 ## Source
 
-- `src/main.cyr` — Selector convention, Session layout (`yantra_version`, the
-  session field accessors), the kind / flag / transport `const`s and the private
-  check modes / answers. **Live.**
+- `src/main.cyr` — Selector convention, the `Transport` trait and the private check
+  modes / answers it speaks (ADR 0004), `YantraSession` (48 bytes; `yantra_version`,
+  the session field accessors) and the kind / flag / transport `const`s. **Live.**
 - `src/runtime.cyr` — **M5 resilience surface**: structured errors
   (`yantra_last_error`/`_str`), session registry + auto-teardown, retry/backoff
   config, tracing-span helpers, shared sleep. **Live (M5).**
@@ -451,18 +451,15 @@ WebDriver), M3 (Android Appium), M4 (iOS XCUITest).
   - the reply pump (events skipped unparsed, JS dialogs answered);
   - eval / navigate / check and the element ops;
   - the shared string builders, the web selector → XPath translation and the
-    shared page check.
+    shared page check;
+  - `impl Transport for YantraCdp`.
 - `src/protocol/webdriver.cyr` — the W3C WebDriver backend, which builds its own
   requests on `sandhi_http_*_opts_a` (1.2.1; it used `sandhi_wd_*`, which take no
   options). Every call carries a budget, a reply cap and the endpoint's TLS pin,
   in a per-session arena. Replies are read with bayan, failures classified
   (no element / dead / bad selector), and the file also holds the selector →
-  locator dialect per platform and the web / mobile actionability check.
-  **Live (M2).**
-- `src/protocol/transport.cyr` — **1.2.0**: the `Transport` trait, `YantraSession`
-  (48 bytes), and the CDP / WebDriver impls (ADR 0004). One module only because
-  cyrius 6.7.18's per-module lint refuses a cross-module `impl` (roadmap "Repair
-  after cyrius fixes"). **Live.**
+  locator dialect per platform, the web / mobile actionability check and
+  `impl Transport for YantraWd`. **Live (M2).**
 - `src/web.cyr` — browser public API (`yantra_web_open` / `navigate` / `click` /
   `click_now` / `type` / `url` / `eval_str` / `eval_bool` / `close`, and 1.2.0's
   `text` / `attr` / `is_visible` / `is_enabled`), dispatching through the
@@ -475,7 +472,7 @@ WebDriver), M3 (Android Appium), M4 (iOS XCUITest).
   Android and iOS.**
 
 The `[lib] modules` bundle order is
-`main → runtime → security → cdp → webdriver → transport → web → mobile`; these modules carry
+`main → runtime → security → cdp → webdriver → web → mobile`; these modules carry
 no `include`s (stdlib resolved by the consumer). `programs/smoke.cyr` stitches the
 stdlib chain on for a local link-check (including `thread`/`thread_local`/`sigil`
 before the src modules, for `security.cyr`).

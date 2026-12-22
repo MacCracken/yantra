@@ -19,7 +19,7 @@
 #
 # No `include` directives (bundle-safe). Depends on every module before it in the
 # [lib] modules order (main, runtime, security, cdp's builders, webdriver,
-# transport, web) plus the stdlib `sandhi` JSON builders.
+# web) plus the stdlib `sandhi` JSON builders.
 
 # Appium server port (default 4723). Override before yantra_mobile_open.
 var _yantra_appium_port = 4723;
