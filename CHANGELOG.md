@@ -80,6 +80,8 @@ Answers:
   Live: Chromium 141 over CDP 126/126 (ecb) and Firefox 161 104/104 (Raspberry Pi). The offline
   suite passes on both machines. chromedriver, WebKit, Safari, Android and iOS were not run; their
   CI jobs are the first to run the new rows, the dialog rows on chromedriver and WebKit among them.
+- CI installs geckodriver 0.37.1 by name. It asked GitHub's API for the latest without a token, and
+  the Firefox job failed when the runner's address had used up its anonymous requests.
 
 ## [1.3.2] - 2026-12-20
 
