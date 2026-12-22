@@ -100,14 +100,6 @@ All four items landed in 1.2.0 and are struck (git history keeps the text):
 Workarounds that 1.2.0 carries for cyrius 6.7.18 gaps. Undo each one in the release that
 moves the pin to the cyrius version that fixes it, and strike the item here.
 
-- **The CDP read timeout (1.2.1).** lib/ws.cyr marks the connection closed when
-  `SO_RCVTIMEO` expires, even between frames with no byte lost. So `_cdp_attach` sets the
-  backstop to 30 s (`_CDP_RECV_TIMEOUT_S`) rather than a per-command budget. Once ws can
-  time out without breaking the stream:
-  - give each command its own deadline in `_cdp_await`;
-  - drop the 30 s backstop to a stall guard.
-
-  cyrius `docs/development/issues/2026-12-06-ws-read-timeout-between-frames-closes-the-connection.md`.
 - **sandhi RPC options (1.2.1).** sandhi's `sandhi_wd_*` / `sandhi_rpc_call` take no request
   options, so webdriver.cyr builds its W3C requests on `sandhi_http_*_opts_a` itself. The
   session DELETE still has no time limit (sandhi has no DELETE with options) and no

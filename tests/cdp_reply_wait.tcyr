@@ -1,0 +1,146 @@
+# tests/cdp_reply_wait.tcyr — how long a CDP command waits for its reply, offline
+# (no browser needed). Linux and macOS: the test holds the browser's end of a
+# socket pair and queues the frames the browser would send.
+#
+# Through 1.3.2 the wait gave up after 1000 frames, events included, so a script
+# or click that made the page emit more was reported as failed although it ran;
+# and a reply later than 30 s closed the session, so every later verb failed.
+# CHANGELOG [1.3.3]
+
+include "lib/net.cyr"
+include "lib/mmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/dynlib.cyr"
+include "lib/fdlopen.cyr"
+include "lib/bayan.cyr"
+include "lib/hashmap.cyr"
+include "lib/tls.cyr"
+include "lib/ws.cyr"
+include "lib/sakshi.cyr"
+include "lib/sandhi.cyr"
+include "src/main.cyr"
+include "src/runtime.cyr"
+include "src/security.cyr"
+include "src/protocol/cdp.cyr"
+include "src/protocol/webdriver.cyr"
+include "src/web.cyr"
+include "src/mobile.cyr"
+
+# A session whose browser end is the fd written to `peer_out`.
+fn session(peer_out): i64 {
+    var sv[8];
+    if (sys_socketpair(1, 1, 0, &sv) != 0) { return 0; }    # AF_UNIX, SOCK_STREAM
+    var ws = ws_new(load32(&sv));
+    store64(ws + 8, WS_OPEN);
+    store64(peer_out, load32(&sv + 4));
+    return _cdp_handle_new(ws, 0, 1);
+}
+
+# Append one unmasked text frame (a server's) holding `text` to buf at off.
+fn b_frame(buf, off, text): i64 {
+    var n = strlen(text);
+    store8(buf + off, 129);
+    if (n < 126) { store8(buf + off + 1, n); off = off + 2; }
+    else {
+        store8(buf + off + 1, 126);
+        store8(buf + off + 2, n >> 8);
+        store8(buf + off + 3, n & 255);
+        off = off + 4;
+    }
+    memcpy(buf + off, text, n);
+    return off + n;
+}
+
+# A Runtime.evaluate reply to command `id` whose value is the string `v`.
+fn b_reply(buf, off, id, v): i64 {
+    var t = alloc(strlen(v) + 96);
+    var o = _cdp_b_cstr(t, 0, "{\"id\":");
+    o = _cdp_b_int(t, o, id);
+    o = _cdp_b_cstr(t, o, ",\"result\":{\"result\":{\"type\":\"string\",\"value\":\"");
+    o = _cdp_b_cstr(t, o, v);
+    o = _cdp_b_cstr(t, o, "\"}}}");
+    store8(t + o, 0);
+    return b_frame(buf, off, t);
+}
+
+# Queue the reply to `id` for the session.
+fn send_reply(peer, id, v): i64 {
+    var b = alloc(512);
+    var n = b_reply(b, 0, id, v);
+    return sys_write(peer, b, n) == n;
+}
+
+fn reads(cdp, want, msg): i64 {
+    var got = cdp_eval_str(cdp, "x");
+    if (got == 0) { return assert(0, msg); }
+    return assert_streq(got, want, msg);
+}
+
+fn case_many_events(): i64 {
+    test_group("a reply behind 1500 events");
+    var peer[8];
+    var cdp = session(&peer);
+    assert(cdp != 0, "a session on a socket pair");
+    var b = alloc(131072);
+    var n = 0;
+    for (var i = 0; i < 1500; i = i + 1) { n = b_frame(b, n, "{\"method\":\"Page.frameAttached\",\"params\":{}}"); }
+    n = b_reply(b, n, 1, "done");
+    assert_eq(sys_write(load64(&peer), b, n), n, "the browser sent them all");
+    reads(cdp, "done", "the reply is read");
+    cdp_close(cdp);
+    sys_close(load64(&peer));
+    return 0;
+}
+
+fn case_late_reply(): i64 {
+    test_group("a reply that comes too late");
+    var peer[8];
+    var cdp = session(&peer);
+    _cdp_reply_timeout_ms = 200;
+    var t0 = clock_now_ms();
+    assert_eq(cdp_eval_str(cdp, "x"), 0, "no reply in time: 0");
+    var took = clock_now_ms() - t0;
+    assert(took >= 200 && took < 5000, "it waited its budget and no longer");
+    assert_eq(cdp_alive(cdp), 1, "the session is still open");
+    assert_eq(cdp_check(cdp, "#a", 1), _YANTRA_CK_DEAD, "a check with no reply says the browser does not answer");
+    assert_eq(cdp_alive(cdp), 1, "and the session is still open");
+    # The two late replies come now, then the next command's own.
+    assert_eq(send_reply(load64(&peer), 1, "late"), 1, "the first reply arrives late");
+    assert_eq(send_reply(load64(&peer), 2, "late too"), 1, "and the second");
+    assert_eq(send_reply(load64(&peer), 3, "mine"), 1, "and then the third command's");
+    reads(cdp, "mine", "the next command gets its own reply, not a late one");
+
+    # One budget covers a command and the events it sends: a click whose three
+    # mouse events are never answered waits once, not three times.
+    var pt = "{\"id\":4,\"result\":{\"result\":{\"type\":\"object\",\"value\":[100,100]}}}";
+    var b = alloc(256);
+    var n = b_frame(b, 0, pt);
+    sys_write(load64(&peer), b, n);
+    t0 = clock_now_ms();
+    assert_eq(cdp_click(cdp, "#a"), 0, "a click that is never answered fails");
+    assert(clock_now_ms() - t0 < 400, "after one budget");
+
+    # Frames that keep coming do not extend the wait.
+    _cdp_reply_timeout_ms = 0;
+    assert_eq(send_reply(load64(&peer), 8, "queued"), 1, "a reply is already queued");
+    assert_eq(cdp_eval_str(cdp, "x"), 0, "a wait whose time is up ends, whatever is queued");
+    _cdp_reply_timeout_ms = 30000;
+
+    # The browser hanging up is not a late reply.
+    sys_close(load64(&peer));
+    assert_eq(cdp_eval_str(cdp, "x"), 0, "the browser hung up: 0");
+    assert_eq(cdp_alive(cdp), 0, "and the session is closed");
+    cdp_close(cdp);
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    assert_eq(_cdp_reply_timeout_ms, 30000, "a command waits 30 s for its reply");
+    case_many_events();
+    case_late_reply();
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);

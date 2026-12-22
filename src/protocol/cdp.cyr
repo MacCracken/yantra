@@ -230,7 +230,7 @@ fn _yantra_web_xpath(a, sel): i64 {
 }
 
 # ── CDP handle ────────────
-# Layout (48 bytes):
+# Layout (56 bytes):
 #   +0   ws handle
 #   +8   arena: the Allocator for one command's transient bytes (its JSON, its
 #        page JS, its parsed reply), reset as each command starts
@@ -238,13 +238,16 @@ fn _yantra_web_xpath(a, sel): i64 {
 #   +24  the id (cstr) of the page target this session opened, or 0
 #   +32  1 once closed
 #   +40  the DevTools port (to close that target)
-struct YantraCdp { ws; arena; next_id; target; closed; port; }
+#   +48  1 when the command under way got no reply in time
+struct YantraCdp { ws; arena; next_id; target; closed; port; late; }
 
-# How many frames a command waits through for its reply (events in between),
-# the read timeout that ends a wait with no frame at all, and the first chunk of
-# each session's arena.
-const _CDP_MAX_FRAMES = 1000;
+# How long a command waits for its reply. Private, and a var only so
+# tests/cdp_reply_wait.tcyr can shorten it.
+var _cdp_reply_timeout_ms = 30000;
+# The socket's read timeout: a guard for a browser that stops inside a frame,
+# which ends the session (the place in the stream is lost).
 const _CDP_RECV_TIMEOUT_S = 30;
+# The first chunk of each session's arena.
 const _CDP_ARENA_BYTES = 65536;
 
 # A handle for the open WebSocket `ws`, or 0.
@@ -258,6 +261,7 @@ fn _cdp_handle_new(ws, target, port): i64 {
     store64(cdp + 24, target);
     store64(cdp + 32, 0);
     store64(cdp + 40, port);
+    store64(cdp + 48, 0);
     return cdp;
 }
 
@@ -284,6 +288,7 @@ fn cdp_alive(cdp): i64 {
 fn _cdp_begin(cdp): i64 {
     var a = load64(cdp + 8);
     reset_via(a);
+    store64(cdp + 48, 0);
     return a;
 }
 
@@ -402,21 +407,39 @@ fn _cdp_is_dialog(v): i64 {
 }
 
 # Read frames until the reply whose "id" is `want`; return it parsed (json_v, in
-# `a`), or 0 when the connection closed, the read timed out, or that reply could
-# not be parsed. Events are skipped without parsing (Chromium writes an event
-# {"method":…} and a reply {"id":…}), except a JS dialog opening, which is
-# answered. Control frames are skipped while the connection stays open. Bounded,
-# so a reply that never comes cannot hold the loop for ever.
+# `a`), or 0 when the connection closed, the reply did not come in time, or it
+# could not be parsed. Events are skipped without parsing (Chromium writes an
+# event {"method":…} and a reply {"id":…}), except a JS dialog opening, which is
+# answered. Control frames are skipped while the connection stays open.
 # Through 1.2.0 every event was parsed into the never-freed heap; a ping, pong or
 # empty frame ended the wait as if the connection had dropped; and a reply bayan
 # could not parse was skipped as an event, so the wait ran on into the read
 # timeout, which closed the session. CHANGELOG [1.2.1]
+# 1.3.3: the wait is bounded by time alone (_cdp_reply_timeout_ms), and running
+# out of it leaves the session open: the late reply is skipped by its id when it
+# comes. It was the socket's read timeout, which closed the session for good, and
+# 1000 frames, which a page that adds a few hundred iframes sends before the
+# reply. Once a command has run out of time its later waits (a click has three)
+# end at once. CHANGELOG [1.3.3]
 fn _cdp_await(cdp, a, want): i64 {
+    if (load64(cdp + 48) != 0) { return 0; }
     var ws = cdp_ws(cdp);
     var opc[8];
     var len[8];
-    for (var tries = 0; tries < _CDP_MAX_FRAMES; tries = tries + 1) {
-        var data = ws_recv_frame(ws, &opc, &len);
+    var st[8];
+    var deadline = clock_now_ms() + _cdp_reply_timeout_ms;
+    loop {
+        # Asked before every read, so frames that keep coming cannot extend it.
+        var left = deadline - clock_now_ms();
+        if (left <= 0) {
+            store64(cdp + 48, 1);
+            return 0;
+        }
+        var data = ws_recv_frame_timeout(ws, left, &opc, &len, &st);
+        if (data == 0 && load64(&st) == WS_RECV_TIMEOUT) { continue; }
+        # An agnos kernel before 1.57.18 cannot wait for a socket: read, and let
+        # the socket's own timeout bound it.
+        if (data == 0 && load64(&st) == WS_RECV_ERROR) { data = ws_recv_frame(ws, &opc, &len); }
         if (data == 0) { return 0; }
         var op = load64(&opc);
         if (op != WS_OP_TEXT && op != WS_OP_BINARY) {
@@ -438,7 +461,6 @@ fn _cdp_await(cdp, a, want): i64 {
         }
         if (json_v_is_int(idv) == 1 && json_v_int(idv) == want) { return v; }
     }
-    return 0;
 }
 
 # Send a Page.navigate and wait for its reply. Returns 1 when the navigation
@@ -672,15 +694,15 @@ fn cdp_attr(cdp, sel, name): i64 {
 
 # One actionability check of `sel` under `mode` (_yantra_js_check_fn), as a
 # _YANTRA_CK_* answer. _YANTRA_CK_DEAD when the session cannot answer (closed,
-# or its connection gone); _YANTRA_CK_BADSEL, from the page, when the selector
-# does not parse or does not name an element.
+# its connection gone, or no reply in time); _YANTRA_CK_BADSEL, from the page,
+# when the selector does not parse or does not name an element.
 fn cdp_check(cdp, sel, mode): i64 {
     if (cdp_alive(cdp) == 0) { return _YANTRA_CK_DEAD; }
     var a = _cdp_begin(cdp);
     var th[8];
     var v = _cdp_eval_in(cdp, a, _cdp_js_check(a, sel, mode), &th);
     if (v == 0) {
-        if (cdp_alive(cdp) == 0) { return _YANTRA_CK_DEAD; }
+        if (cdp_alive(cdp) == 0 || load64(cdp + 48) != 0) { return _YANTRA_CK_DEAD; }
         return _YANTRA_CK_NONE;
     }
     if (json_v_is_int(v) == 0) { return _YANTRA_CK_NONE; }
@@ -951,10 +973,6 @@ fn _cdp_attach(port, wsurl): i64 {
     var fd_r_tag, fd_r = tcp_socket();
     if (is_err_result(fd_r_tag) == 1) { return 0; }
     var fd = fd_r;
-    # Backstop so a missing CDP reply can't block ws_recv forever. A wait that runs
-    # this long marks the WebSocket closed (lib/ws.cyr treats a read timeout as a
-    # broken stream), so it is set well past a slow page's navigate (cold dev
-    # servers) rather than the 10 s it was through 1.2.0. CHANGELOG [1.2.1]
     sock_set_recv_timeout(fd, _CDP_RECV_TIMEOUT_S, 0);
     var c_r_tag, c_r = sock_connect(fd, INADDR_LOOPBACK(), port);
     if (is_err_result(c_r_tag) == 1) { sock_close(fd); return 0; }
