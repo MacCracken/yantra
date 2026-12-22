@@ -90,3 +90,6 @@ it.
 
 A new protocol is one new file under `src/protocol/`, with its impl. The last two Negative points
 above no longer hold.
+
+`_yantra_t` returns the session's dyn field directly, which cyrius has compiled since 6.7.21, so
+the Neutral point is gone too.

@@ -114,8 +114,7 @@ fn _yantra_session_new(kind, tp, backend, t: dyn Transport): i64 {
 # The session's transport.
 fn _yantra_t(session): dyn Transport {
     var s: YantraSession = session;
-    var t: dyn Transport = s.t;   # `return s.t;` was refused by cyrius 6.7.18
-    return t;
+    return s.t;
 }
 
 fn yantra_session_kind(s)    { return load64(s); }

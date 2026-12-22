@@ -100,12 +100,6 @@ All four items landed in 1.2.0 and are struck (git history keeps the text):
 Workarounds that 1.2.0 carries for cyrius 6.7.18 gaps. Undo each one in the release that
 moves the pin to the cyrius version that fixes it, and strike the item here.
 
-- **`_yantra_t` returns the dyn field directly.** cyrius refuses `return s.t;` for a
-  `dyn` field, although its guide lists a field as a return source. So `_yantra_t`
-  (`transport.cyr`) copies the field into a local first. Once fixed, write
-  `return s.t;`.
-
-  cyrius `docs/development/issues/2026-12-06-return-of-a-dyn-field-is-refused.md`.
 - **The CDP read timeout (1.2.1).** lib/ws.cyr marks the connection closed when
   `SO_RCVTIMEO` expires, even between frames with no byte lost. So `_cdp_attach` sets the
   backstop to 30 s (`_CDP_RECV_TIMEOUT_S`) rather than a per-command budget. Once ws can
