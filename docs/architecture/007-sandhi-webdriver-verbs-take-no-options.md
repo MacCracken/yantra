@@ -1,10 +1,10 @@
 # 007 — sandhi's WebDriver verbs take no options, so yantra builds the W3C requests
 
 The WebDriver and Appium backends ride sandhi's HTTP client, but since 1.2.1 they do not use
-sandhi's WebDriver verbs (`sandhi_wd_*`, `sandhi_ap_*`) or `sandhi_rpc_call`. Those verbs take no
-request options. `src/protocol/webdriver.cyr` builds each W3C request itself on
-`sandhi_http_get_opts_a` / `sandhi_http_post_opts_a` and reads the replies with bayan. Going
-back to the sandhi verbs would bring all four problems below back.
+sandhi's WebDriver verbs (`sandhi_wd_*`, `sandhi_ap_*`) or `sandhi_rpc_call`. Those verbs took no
+request options (sandhi 1.14.8 changed that; see the end). `src/protocol/webdriver.cyr` builds
+each W3C request itself on `sandhi_http_get_opts_a` / `_post_opts_a` / `_delete_opts_a` and reads
+the replies with bayan.
 
 ## What the option-less verbs cost
 

@@ -6,6 +6,13 @@
 
 ## Version
 
+**1.3.3** — 2026-12-22. Pin cyrius 6.8.0. What yantra keeps survives the program's own `alloc_reset()` and
+`alloc_push` scopes (page scripts, session arenas, hosts, TLS pins); a WebDriver close is bounded and goes out under
+the session's own pin; a CDP command waits by time alone and a late reply leaves the session open; wrapped links,
+the verb after a dialog and half-character text are right. The four "Repair after cyrius fixes" workarounds are
+undone (`src/protocol/transport.cyr` is gone). E2E: Chromium 141 (CDP) 123/123 on ecb, Firefox 161 101/101 on pi;
+the other backends in CI. See CHANGELOG. Before it:
+
 **1.3.2** — 2026-12-20. `yantra_exit` ends the process (`sys_exit_group`): on agnos it returned, and with a thread started
 it ended only the caller. Pin cyrius 6.7.24. Before it:
 
@@ -356,12 +363,11 @@ backends stubbed pending transport-layer depth.
   6.2.10's `net_connect_nb`). yantra's blocking-connect workaround in
   `wd_connect_timeout` was dropped post-0.6.3 (proper connect/recv timeouts
   restored — see Unreleased). No known toolchain gaps remain.
-- **Bundled sandhi**: 1.13.7 (carries the `Connection: close` Content-Length
-  framing fix the M2 WebDriver backend depends on, plus the endpoint-keyed
-  default TLS-policy registry — `sandhi_rpc_set_default_tls_policy`, added in
-  1.6.3 — that resolved the M8 F-2 per-action cert-pin gap).
+- **Bundled sandhi**: 1.14.10 (carries the `Connection: close` Content-Length
+  framing fix the M2 WebDriver backend depends on, and request options on GET,
+  POST and DELETE, which carry each session's time limits and TLS pin).
 - **sigil requires** `thread.cyr` + `thread_local.cyr` included before
-  it. Both are listed in `cyrius.cyml [deps] stdlib`; sigil 3.13.15's own `# Requires`
+  it. Both are listed in `cyrius.cyml [deps] stdlib`; sigil 3.14.10's own `# Requires`
   block also includes both. yantra **now includes
   sigil** (M8) via `src/security.cyr` for the sigil-verified cert-pin gate — so
   this ordering is a current constraint (the `[lib]` bundle and `programs/smoke.cyr`
@@ -371,8 +377,8 @@ backends stubbed pending transport-layer depth.
 
 | Platform | Protocol | Status |
 |----------|----------|--------|
-| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 100/100 against headless Chromium 158 |
-| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver |
+| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 123/123 against headless Chromium 141 (1.3.3) |
+| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 101/101 against Firefox 161 (1.3.3) |
 | WebKit (WebKitGTK) | W3C WebDriver | **LIVE (M2)** — `yantra_web_open("webkit")`, same WebDriver wire as Firefox |
 | Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 83/83 on ecb (Safari 27.2, 2026-12-06, 1.3.0); gating `e2e-safari` CI job. Quit Safari before a local run: safaridriver must launch it ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
 | Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 83/83 against chromedriver 158 (1.3.0) |
@@ -382,7 +388,7 @@ backends stubbed pending transport-layer depth.
 > **HTTP-transport note (updated 1.2.1)**: the **M2 WebDriver and M3 Appium**
 > backends ride the stdlib **`sandhi`** HTTP client. Since 1.2.1 yantra builds the
 > W3C requests itself on `sandhi_http_*_opts_a`, for per-call budgets, caps and
-> pins (sandhi's `sandhi_wd_*` take no options; filed). Through 1.2.0 they rode
+> pins (architecture 007). Through 1.2.0 they rode
 > sandhi's RPC layer (`sandhi_wd_*` / `sandhi_ap_*`) — sandhi 1.4.1 fixed the close-path drain that had forced a temporary in-tree
 > client ([architecture 002](../architecture/002-webdriver-uses-own-http-client.md),
 > resolved). The **M1 CDP** backend keeps its own one-shot discovery GET
@@ -484,9 +490,9 @@ before the src modules, for `security.cyr`).
   measures the session-primitive decode paths (~5 ns each).
 - `tests/yantra.fcyr` — fuzz harness (`cyrius fuzz`, a CI step since 1.2.1): the JSON
   escaper on 20,000 seeded inputs (size bound, no raw control byte, round-trips).
-- `tests/m5.tcyr` — M5 resilience suite (**14/14**): structured errors,
+- `tests/m5.tcyr` — M5 resilience suite (**23/23**): structured errors,
   null-guards, session registry + teardown, tracing toggle. Offline / CI-safe.
-- `tests/m8.tcyr` — M8 security suite (**83/83**; 1.2.1 adds the pin-format rows, 1.3.0 bound pins and the remote-endpoint rules): CDP JSON escaper (F-1 —
+- `tests/m8.tcyr` — M8 security suite (**84/84**; 1.2.1 adds the pin-format rows, 1.3.0 bound pins and the remote-endpoint rules): CDP JSON escaper (F-1 —
   named short escapes, `\u00XX` control-byte fallback, UTF-8 passthrough) +
   sigil-verified cert-pin gate (F-2 — Ed25519 sign→verify→tamper-reject,
   null-guards). Offline / CI-safe.
@@ -499,7 +505,7 @@ before the src modules, for `security.cyr`).
   forked child with a 5 s bound) and `_yantra_sleep_ms(200)` blocks ≥ 150 ms on every target.
 - `tests/cdp_close_once.tcyr` (**8/8**, 1.0.9) — `cdp_close` closes the CDP socket once,
   and (1.2.1) a second close closes nothing.
-- `tests/actionability.tcyr` (**172/172**; 60 in 1.2.0) — the auto-wait loop and
+- `tests/actionability.tcyr` (**176/176**; 60 in 1.2.0) — the auto-wait loop and
   every element verb against a scripted fake `Transport` (offline):
   - ready on the third check;
   - NO_ELEMENT vs NOT_ACTIONABLE, with the reason;
@@ -512,7 +518,14 @@ before the src modules, for `security.cyr`).
   - the selector translation for web, Android and iOS, and the builders' escaping.
 
   Its mutations are listed in its header.
-- `tests/protocol.tcyr` (**100/100**, 1.2.1; 1.3.0 adds the mouse command and click point) — the protocol layer, offline:
+- `tests/kept_memory.tcyr` (**82/82**, 1.3.3) — what yantra keeps survives `alloc_reset()` and a dropped
+  `alloc_push` scope: page scripts, session arenas, settings, pins, the last error's message.
+- `tests/wd_fake_driver.tcyr` (**36/36**, 1.3.3) — a WebDriver session against a forked fake driver: opened
+  inside a scope, closed on a stalled driver, 17 pinned endpoints, the heap an open and close leaves.
+- `tests/cdp_reply_wait.tcyr` (**21/21**, 1.3.3) — how a CDP command waits: a reply behind 1500 events, a late
+  one, one that is not whole.
+- `tests/protocol.tcyr` (**114/114**, 1.2.1; 1.3.0 adds the mouse command and click point, 1.3.3 the
+  capabilities and mended JSON) — the protocol layer, offline:
   - CDP: the escaped-size pass, raw reply ids, dialog events, discovery parsing;
   - JS wrapping for eval;
   - WebDriver: reply decoding and failure classification on sandhi's own
@@ -521,13 +534,13 @@ before the src modules, for `security.cyr`).
 
   Mutation-checked.
 - `scripts/ci/no-undefined-fns.sh` (1.0.10) — CI builds every `tests/` and `programs/` file
-  (23, a floor) and, since 1.2.1, the 3 `examples/` against `dist/yantra.cyr`, and fails on
+  (27; a floor of 23) and, since 1.2.1, the 3 `examples/` against `dist/yantra.cyr`, and fails on
   an `undefined function` warning. A test that includes
   `src/web.cyr` / `src/mobile.cyr` includes `src/security.cyr` ahead of them, in the
   `[lib] modules` order.
-- `tests/e2e/chromium-smoke.tcyr` — M1 acceptance E2E. **Passing (100/100**; 48 in 1.2.0;
+- `tests/e2e/chromium-smoke.tcyr` — M1 acceptance E2E. **Passing (123/123** in 1.3.3; 48 in 1.2.0;
   1.2.1 adds a refused URL, two sessions on two pages, and a closed session)
-  against live headless Chromium 158: open → navigate → url → type (value
+  against live headless Chromium (158; 141 in 1.3.3): open → navigate → url → type (value
   round-trips) → click (checkbox toggles) → click_now → close, all over CDP
   with auto-waiting, then the shared 1.2.0 cases. Runs in the CI
   `E2E (Chromium / CDP)` job.
@@ -540,6 +553,9 @@ before the src modules, for `security.cyr`).
   - a button under an overlay removed after 600 ms;
   - a never-visible button (NOT_ACTIONABLE "hidden" at ~5 s);
   - the four element-state verbs and decoded `eval_str`;
+  - 1.3.3: a link broken over two lines, bare and covered; a script behind 2000 events (CDP); the
+    verb after a dialog (not Safari) and half of a UTF-16 pair (Chromium, Firefox), called by the
+    smokes themselves;
   - 1.2.1: the `/xpath`, `text:` and `@id/` selectors with quotes; replace-on-type
     (pre-filled, a React-style tracked field, contenteditable); attr
     `href` / `disabled`; eval truthiness, promises and a trailing `;`; an invalid
@@ -547,7 +563,7 @@ before the src modules, for `security.cyr`).
 
   With every check forced to READY (1.1.0's wait) the CDP smoke fails 16 rows and
   chromedriver 14.
-- `tests/e2e/webdriver-smoke.tcyr` — M2 acceptance E2E. **Passing (83/83**, with
+- `tests/e2e/webdriver-smoke.tcyr` — M2 acceptance E2E. **Passing (83/83** in 1.3.0, with
   the shared cases; 44 in 1.2.0, 9 through 1.1.0) against live chromedriver via
   `yantra_web_open("chrome")`: open → navigate → url → type → click → eval →
   close over the W3C WebDriver wire, then the shared 1.2.0 cases. CI job
@@ -683,14 +699,14 @@ Declared in `cyrius.cyml`:
 
 - **Cyrius stdlib** (comprehensive set — see manifest; `thread` +
   `thread_local` added for the sigil 3.6.0 requirement)
-- **sakshi** 2.5.10 — structured logging / tracing (bundled in snapshot)
-- **sigil** 3.13.15 — hybrid (Ed25519 + ML-DSA-65) signature verification;
+- **sakshi** 2.7.1 — structured logging / tracing (bundled in snapshot)
+- **sigil** 3.14.10 — hybrid (Ed25519 + ML-DSA-65) signature verification;
   **now included** (M8) by `src/security.cyr` for sigil-verified cert pins
   (requires `thread` + `thread_local` before it, both in `[deps] stdlib`)
 - **sandhi** 1.14.10 — the HTTP/1.1+2 client under the WebDriver / Appium backend,
   with a request's options (time limits, reply cap, TLS policy) on GET, POST and
   DELETE (1.14.8 or later) (bundled in snapshot)
-- **bayan** 1.11.1 — data-codec bundle (base64 + json + csv/u128/bigint/toml/
+- **bayan** 1.11.7 — data-codec bundle (base64 + json + csv/u128/bigint/toml/
   cyml); subsumes the former `base64.cyr` + `json.cyr` (bundled in snapshot)
 
 ## Consumers
@@ -706,14 +722,9 @@ The forward plan lives in [roadmap.md](roadmap.md); the M0–M8 milestone histor
 and every release since are in [CHANGELOG.md](../../CHANGELOG.md). 1.2.0 shipped
 the three 1.x roadmap items (actionability, the Safari e2e, the element-state
 verbs) and the cyrius 6.7.x adoption list; 1.2.1 the P(-1) sweep; 1.3.0 the four
-decisions that sweep left for a minor. Next:
+decisions that sweep left for a minor; 1.3.3 the repairs that waited on cyrius fixes. Next:
 
-1. **Repairs after cyrius fixes** (the roadmap section lists them):
-   - move each `impl Transport` back beside its protocol, and return the dyn field
-     directly (the two 1.2.0 issues);
-   - the CDP read timeout (lib/ws.cyr) and per-call options for sandhi's RPC layer
-     (a bounded DELETE, a pool) (1.2.1).
-2. **Consumer-driven polish** — shaped by the first downstream adopter. The
+1. **Consumer-driven polish** — shaped by the first downstream adopter. The
    roadmap lists 1.3.0 follow-ups to take only if one asks: an exact `text=` form,
    hit-target interception for real clicks, and deprecating bare-hash pins.
 

@@ -2,6 +2,80 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.3] - 2026-12-22
+
+A test program that reclaims memory between steps (`alloc_reset()`, or an `alloc_push` scope) can
+keep using yantra, and seven answers that were wrong are right. **Pin: cyrius 6.8.0** (was 6.7.24).
+The public API is unchanged: 58 verbs, nothing added, renamed or removed.
+
+### Fixed
+
+Memory. yantra kept heap blocks in globals, and the program's own reset handed the same memory to
+its next allocations:
+- **Click and type work after `alloc_reset()` and in every step of an `alloc_push` loop.** The page
+  scripts were built on the heap at first use. After a reset the page was sent whatever the program
+  had put there, so each click failed with `NO_ELEMENT` after 5 s. WebDriver's table of them
+  crashed, or wrote into the program's memory. They are static text now.
+- **A session no longer writes over the program's memory.** The arena each session works in took
+  its chunks from the scope open at the time, and wrote there after the scope's reset. A session
+  opened inside a scope and left open was torn down through an overwritten handle: the tab stayed
+  open, or `yantra_exit` crashed. An open, and everything a session keeps, now come from the global
+  heap. What a verb hands back is still the scope's.
+- **Hosts, iOS options and TLS pins survive a reset.** After one, a host or UDID was whatever the
+  program had put there, a bound pin crashed the open, and a **bare pin read as no pin**: the
+  endpoint was only checked against the system's CAs, with no error. The message of a failed open
+  (`yantra_last_error_str`) survives too.
+- **A closed session gives its memory back.** An open and close leaves 34 KB over CDP (was 100 KB)
+  and 19 KB over WebDriver (was 365 KB).
+
+Answers:
+- **`yantra_close` and `yantra_exit` end when a WebDriver or Appium driver has stalled.** The
+  session's DELETE had no time limit and hung for ever; it has 60 s now.
+- **That DELETE goes out under the session's own TLS pin.** It used the pin set last for the
+  endpoint, so after a pin change it was refused and the remote browser stayed open. A 17th pinned
+  endpoint opens as well; it failed with `VERIFY`.
+- **A CDP script or click that makes the page emit many events is not reported as failed.** The
+  wait gave up after 1000 events. A script that adds 400 iframes sends 2000.
+- **A CDP reply that takes more than 30 s no longer ends the session.** The verb fails as before,
+  the late reply is skipped, and the next verb works.
+- **A link broken over two lines can be clicked,** on every web backend. It was refused as "covered
+  by another element", because the centre of its box is on neither piece
+  ([ADR 0003](docs/adr/0003-auto-wait-means-actionability.md), 1.3.3 amendment).
+- **The verb after a JS dialog answers right over WebDriver** (Chrome, Firefox, WebKit), as over
+  CDP. The driver failed that one command with "unexpected alert open": `yantra_eval_str` and
+  `yantra_is_visible` answered 0 with no error, and `yantra_navigate` did not navigate. Safari
+  keeps its driver's default.
+- **Text cut in the middle of a character can be read.** Half of a UTF-16 pair reads as U+FFFD.
+  `yantra_text` failed on it, and `yantra_eval_str` answered 0 with no error.
+
+### Changed
+
+- The four workarounds the roadmap kept for cyrius gaps are undone. Each `impl Transport` is beside
+  its protocol, and `src/protocol/transport.cyr` is gone from the module list
+  ([ADR 0004](docs/adr/0004-transport-trait.md), 1.3.3 amendment); a CDP command has a deadline of
+  its own ([architecture 008](docs/architecture/008-a-cdp-read-timeout-closes-the-session.md)); the
+  DELETE takes options.
+- A session's TLS pin is no longer registered in sandhi's per-endpoint table. Only a program that
+  called sandhi's own RPC verbs on the same endpoint would notice.
+- `dist/yantra.deps` lists 15 leaves, one more: `atomic`, which `alloc` already brings.
+- `lib/` is re-synced to cyrius 6.8.0's snapshot (`cyrius.lock` re-locked, 125 files).
+
+### Corrected
+
+- [1.2.1] below, and [ADR 0005](docs/adr/0005-remote-endpoints-need-tls.md), said a pin makes a
+  self-signed endpoint reachable. It does not, and never did: the certificate must also chain to a
+  CA the machine trusts and carry the host's name.
+
+### Tests
+
+- New, offline: `tests/kept_memory.tcyr` (82 rows), `tests/wd_fake_driver.tcyr` (36, against a
+  forked fake driver) and `tests/cdp_reply_wait.tcyr` (21). `actionability` grows to 176,
+  `protocol` to 114, `m8` to 84. Each fix has rows that fail on 1.3.2.
+- The shared live cases gain the wrapped link, the dialog, the cut character and the many events.
+  Live: Chromium 141 over CDP 123/123 (ecb) and Firefox 161 101/101 (Raspberry Pi). The offline
+  suite passes on both machines. chromedriver, WebKit, Safari, Android and iOS were not run; their
+  CI jobs are the first to run the new rows, the dialog rows on chromedriver and WebKit among them.
+
 ## [1.3.2] - 2026-12-20
 
 `yantra_exit` ends the process: on agnos, and once a thread has started. **Pin: cyrius 6.7.24** (was 6.7.19). The

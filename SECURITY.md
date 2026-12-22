@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-yantra is pre-1.0. Security fixes land on the latest released minor only.
+Security fixes land on the latest released minor only.
 
 | Version | Supported |
 |---------|-----------|
