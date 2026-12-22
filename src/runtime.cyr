@@ -26,28 +26,34 @@ enum YantraError {
 }
 
 var _yantra_err_code = 0;
-var _yantra_err_msg  = 0;
+var _yantra_err_msg  = 0;            # a literal, or &_yantra_err_text
+var _yantra_err_text: i64[64];       # a message that was built (512 bytes)
 
 fn _yantra_set_err(code, msg): i64 { _yantra_err_code = code; _yantra_err_msg = msg; return 0; }
+# The same for a message built on the heap: its text is copied (cut to fit), so
+# it survives an alloc_reset(). CHANGELOG [1.3.3]
+fn _yantra_set_err_text(code, msg): i64 {
+    var n = strlen(msg);
+    if (n > 511) { n = 511; }
+    memcpy(&_yantra_err_text, msg, n);
+    store8(&_yantra_err_text + n, 0);
+    return _yantra_set_err(code, &_yantra_err_text);
+}
 fn _yantra_clear_err(): i64 { _yantra_err_code = 0; _yantra_err_msg = 0; return 0; }
 
-# Last error code (YANTRA_OK == none), and its message (cstr).
+# Last error code (YANTRA_OK == none), and its message (cstr). A built message is
+# answered as a fresh copy, so one the caller holds is not changed by the next.
 fn yantra_last_error(): i64 { return _yantra_err_code; }
 fn yantra_last_error_str(): i64 {
     if (_yantra_err_msg == 0) { return "ok"; }
+    if (_yantra_err_msg == &_yantra_err_text) {
+        var n = strlen(&_yantra_err_text);
+        var b = alloc(n + 1);
+        if (b == 0) { return "out of memory"; }
+        memcpy(b, &_yantra_err_text, n + 1);
+        return b;
+    }
     return _yantra_err_msg;
-}
-
-# A fresh copy of cstr s, or `fallback` when s is 0. The setters keep copies, so
-# a consumer's buffer can change after the call (1.2.1: they kept the pointer).
-fn _yantra_dup_or(s, fallback): i64 {
-    if (s == 0) { return fallback; }
-    var n = strlen(s);
-    var b = alloc(n + 1);
-    if (b == 0) { return fallback; }
-    memcpy(b, s, n);
-    store8(b + n, 0);
-    return b;
 }
 
 # ── monotonic sleep (shared) ────────────
@@ -88,6 +94,72 @@ fn _yantra_span_enter(name): i64 {
 fn _yantra_span_exit(): i64 {
     if (_yantra_trace != 0) { sakshi_span_exit(); }
     return 0;
+}
+
+# ── settings (hosts, iOS options, TLS pins) ────────────
+# What a setter keeps is read at every later open, so it lives in memory that no
+# alloc_reset() and no alloc_push scope takes: a static pool, the same on every
+# target, and past it a mapping per block. cx and agnos cannot map, so there a
+# setting past the pool is refused: a pin fails its setter, a string keeps the
+# default. A block is never freed, since the program may hold a host it read.
+# Through 1.3.2 these were plain heap blocks: after a reset a host was whatever
+# the program had put there, and a bare TLS pin read as no pin, so the endpoint
+# was only checked against the system's CAs, with no error. CHANGELOG [1.3.3]
+const _YANTRA_KEEP_BYTES = 16384;
+var _yantra_keep_pool: i64[2048];
+var _yantra_keep_used = 0;
+fn _yantra_keep(n): i64 {
+    if (n < 1 || n > ALLOC_MAX) { return 0; }
+    n = (n + 7) & (0 - 8);
+    if (n <= _YANTRA_KEEP_BYTES) {
+        var at = atomic_fetch_add(&_yantra_keep_used, n);
+        if (at + n <= _YANTRA_KEEP_BYTES) { return &_yantra_keep_pool + at; }
+    }
+    #ifdef CYRIUS_TARGET_CX
+    return 0;
+    #endif
+    #ifdef CYRIUS_TARGET_AGNOS
+    return 0;
+    #endif
+    #ifndef CYRIUS_TARGET_CX
+    #ifndef CYRIUS_TARGET_AGNOS
+    return mmap_anon(n);
+    #endif
+    #endif
+}
+
+# A setter's value: a kept copy of cstr s (`now`, the value it replaces, when
+# that is the same string), or `fallback` when s is 0. The caller's buffer can
+# change after the call (1.2.1: the pointer was kept).
+fn _yantra_keep_or(s, now, fallback): i64 {
+    if (s == 0) { return fallback; }
+    if (now != 0 && streq(now, s) == 1) { return now; }
+    var n = strlen(s);
+    var b = _yantra_keep(n + 1);
+    if (b == 0) { return fallback; }
+    memcpy(b, s, n);
+    store8(b + n, 0);
+    return b;
+}
+
+# The kept memory as an Allocator, for what sandhi builds. Its table is static
+# too, and is written the same on every call.
+var _yantra_keeper_vt: i64[5];
+fn _yantra_keeper_alloc(state, n): i64 { return _yantra_keep(n); }
+fn _yantra_keeper_realloc(state, old_ptr, old_size, new_size): i64 {
+    var p = _yantra_keep(new_size);
+    if (p == 0) { return 0; }
+    _alloc_copy_min(p, old_ptr, old_size, new_size);
+    return p;
+}
+fn _yantra_keeper_reset(state): i64 { return 0; }
+fn _yantra_keeper(): i64 {
+    store64(&_yantra_keeper_vt, &_yantra_keeper_alloc);
+    store64(&_yantra_keeper_vt + 8, &_yantra_keeper_realloc);
+    store64(&_yantra_keeper_vt + 16, &_alloc_free_noop);
+    store64(&_yantra_keeper_vt + 24, &_yantra_keeper_reset);
+    store64(&_yantra_keeper_vt + 32, 0);
+    return &_yantra_keeper_vt;
 }
 
 # ── memory that outlives a step ────────────

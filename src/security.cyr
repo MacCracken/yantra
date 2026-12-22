@@ -45,8 +45,23 @@ fn _yantra_pin_is_sha256(hex): i64 {
     return 1;
 }
 
+# The policy for a verified pin in kept memory (src/runtime.cyr), for a setter,
+# or 0 with YANTRA_ERR_VERIFY. `now`, the policy it replaces, when that already
+# pins the same hash.
+fn _yantra_pin_keep(spki_hex, now): i64 {
+    if (now != 0 && streq(sandhi_tls_policy_pinned_hash(now), spki_hex) == 1) { return now; }
+    var p = sandhi_tls_policy_new_pinned_a(_yantra_keeper(), spki_hex);
+    if (p == 0) { _yantra_set_err(YANTRA_ERR_VERIFY, "no memory to keep the pin"); }
+    return p;
+}
+
 # Verify an Ed25519-signed SPKI cert-pin; return a sandhi pinned TLS policy or 0.
 fn yantra_tls_pin_verify_ed25519(spki_hex, ed_sig, ed_pk): i64 {
+    if (_yantra_pin_ok_ed25519(spki_hex, ed_sig, ed_pk) == 0) { return 0; }
+    return sandhi_tls_policy_new_pinned(spki_hex);
+}
+# 1 when the signature over `spki_hex` verifies; else 0 with the error set.
+fn _yantra_pin_ok_ed25519(spki_hex, ed_sig, ed_pk): i64 {
     _yantra_clear_err();
     if (spki_hex == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null spki pin"); return 0; }
     if (ed_sig == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null pin signature"); return 0; }
@@ -57,11 +72,15 @@ fn yantra_tls_pin_verify_ed25519(spki_hex, ed_sig, ed_pk): i64 {
     }
     var ok = sigil_verify_hybrid(spki_hex, strlen(spki_hex), ed_sig, ed_pk, 0, 0, SIG_ALG_ED25519);
     if (ok != 1) { _yantra_set_err(YANTRA_ERR_VERIFY, "sigil pin signature did not verify"); return 0; }
-    return sandhi_tls_policy_new_pinned(spki_hex);
+    return 1;
 }
 
 # Hybrid (Ed25519 + ML-DSA-65) variant — both signatures must verify.
 fn yantra_tls_pin_verify_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk): i64 {
+    if (_yantra_pin_ok_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk) == 0) { return 0; }
+    return sandhi_tls_policy_new_pinned(spki_hex);
+}
+fn _yantra_pin_ok_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk): i64 {
     _yantra_clear_err();
     if (spki_hex == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null spki pin"); return 0; }
     if (ed_sig == 0 || ed_pk == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null ed25519 sig/key"); return 0; }
@@ -72,7 +91,7 @@ fn yantra_tls_pin_verify_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk): i
     }
     var ok = sigil_verify_hybrid(spki_hex, strlen(spki_hex), ed_sig, ed_pk, mldsa_sig, mldsa_pk, SIG_ALG_HYBRID);
     if (ok != 1) { _yantra_set_err(YANTRA_ERR_VERIFY, "sigil hybrid pin signature did not verify"); return 0; }
-    return sandhi_tls_policy_new_pinned(spki_hex);
+    return 1;
 }
 
 # ── endpoint-bound pins (1.3.0) ────────────
@@ -91,7 +110,7 @@ fn yantra_tls_pin_verify_hybrid(spki_hex, ed_sig, ed_pk, mldsa_sig, mldsa_pk): i
 # whose wall clock cannot be read fails closed. ADR 0005.
 
 # The parsed descriptor: the policy built from its hash, the bound host (a
-# copy), port and expiry.
+# copy), port and expiry. In kept memory (src/runtime.cyr), all of it.
 struct YantraPin { policy; host; port; not_after; }
 
 # The decimal digits at s[0..n) as a number, or -1 when there are none, any
@@ -148,8 +167,8 @@ fn _yantra_pin_host_ok(s, n): i64 {
     return 1;
 }
 
-# Parse a descriptor (already verified). Returns a YantraPin (policy not yet
-# set), or 0 with YANTRA_ERR_VERIFY set to why.
+# Parse a descriptor (already verified). Returns a YantraPin, or 0 with
+# YANTRA_ERR_VERIFY set to why, an expiry that has passed included.
 fn _yantra_pin_parse(desc): i64 {
     var magic = "yantra-pin-v1";
     var n1 = _yantra_pin_line(desc);
@@ -194,26 +213,33 @@ fn _yantra_pin_parse(desc): i64 {
         _yantra_set_err(YANTRA_ERR_VERIFY, "pin descriptor's expiry is not Unix seconds");
         return 0;
     }
-    var host = alloc(colon + 1);
-    var p: YantraPin = alloc(sizeof(YantraPin));
-    if (host == 0 || p == 0) { _yantra_set_err(YANTRA_ERR_VERIFY, "out of memory"); return 0; }
+    if (_yantra_before(not_after) == 0) { return 0; }
+    var policy = _yantra_pin_keep(hex, 0);
+    if (policy == 0) { return 0; }
+    var host = _yantra_keep(colon + 1);
+    var p: YantraPin = _yantra_keep(sizeof(YantraPin));
+    if (host == 0 || p == 0) { _yantra_set_err(YANTRA_ERR_VERIFY, "no memory to keep the pin"); return 0; }
     memcpy(host, l2, colon);
     store8(host + colon, 0);
-    p.policy = sandhi_tls_policy_new_pinned(hex);
+    p.policy = policy;
     p.host = host;
     p.port = port;
     p.not_after = not_after;
-    if (p.policy == 0) { _yantra_set_err(YANTRA_ERR_VERIFY, "could not build the pin policy"); return 0; }
     return p;
 }
 
 # 1 when `pin` (a YantraPin) is still before its expiry; else 0 with
-# YANTRA_ERR_VERIFY set. An unreadable wall clock (0) fails closed.
+# YANTRA_ERR_VERIFY set.
 fn _yantra_pin_current(pin): i64 {
     var p: YantraPin = pin;
+    return _yantra_before(p.not_after);
+}
+# 1 when the clock is before `not_after`; else 0 with YANTRA_ERR_VERIFY set. An
+# unreadable wall clock (0) fails closed.
+fn _yantra_before(not_after): i64 {
     var now = clock_epoch_secs();
     if (now <= 0) { _yantra_set_err(YANTRA_ERR_VERIFY, "no wall clock to check the pin's expiry"); return 0; }
-    if (now >= p.not_after) { _yantra_set_err(YANTRA_ERR_VERIFY, "the TLS pin has expired"); return 0; }
+    if (now >= not_after) { _yantra_set_err(YANTRA_ERR_VERIFY, "the TLS pin has expired"); return 0; }
     return 1;
 }
 
@@ -229,8 +255,5 @@ fn _yantra_pin_bound(desc, ed_sig, ed_pk, mldsa_sig, mldsa_pk, alg): i64 {
     }
     var ok = sigil_verify_hybrid(desc, strlen(desc), ed_sig, ed_pk, mldsa_sig, mldsa_pk, alg);
     if (ok != 1) { _yantra_set_err(YANTRA_ERR_VERIFY, "sigil pin signature did not verify"); return 0; }
-    var p = _yantra_pin_parse(desc);
-    if (p == 0) { return 0; }
-    if (_yantra_pin_current(p) == 0) { return 0; }
-    return p;
+    return _yantra_pin_parse(desc);
 }

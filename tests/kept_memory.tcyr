@@ -163,11 +163,146 @@ fn cdp_handle(): i64 {
 }
 fn cdp_end(cdp): i64 { cdp_close(cdp); return 0; }
 
+# ── what the setters keep ────────────
+# Hosts, iOS options and TLS pins are set once and read at each open. Through
+# 1.3.2 they were plain heap blocks. After a reset a host was whatever the
+# program put there; a bare pin read as no pin at all, so the endpoint was only
+# checked against the system's CAs, with no error; a bound one crashed the open.
+const SPKI = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+fn reads(got, want, msg): i64 {
+    if (got == 0) { return assert(0, msg); }
+    return assert_streq(got, want, msg);
+}
+
+# Every setter, from buffers that are reused at once.
+fn set_everything(): i64 {
+    var seed[32];
+    var sk[64];
+    var pk[32];
+    var sig[64];
+    memset(&seed, 7, 32);
+    ed25519_keypair(&seed, &sk, &pk);
+    var b = alloc(256);
+    memcpy(b, "grid.example.com", 17);
+    yantra_web_set_host(b);
+    memcpy(b, "farm.example.com", 17);
+    yantra_mobile_set_host(b);
+    memcpy(b, "iPhone 17", 10);
+    memcpy(b + 32, "26.5", 5);
+    yantra_mobile_set_ios_device(b, b + 32);
+    memcpy(b, "00008140-UDID", 14);
+    yantra_mobile_set_ios_udid(b);
+    memcpy(b, "/wda/Runner.app", 16);
+    yantra_mobile_set_ios_prebuilt_wda(b);
+    ed25519_sign(&sk, SPKI, strlen(SPKI), &sig);
+    assert_eq(yantra_web_set_tls_pin_ed25519(SPKI, &sig, &pk), 1, "a bare pin on the web endpoint");
+    var o = _cdp_b_cstr(b, 0, "yantra-pin-v1\nfarm.example.com:4723\n");
+    o = _cdp_b_cstr(b, o, SPKI);
+    o = _cdp_b_cstr(b, o, "\n9999999999\n");
+    store8(b + o, 0);
+    ed25519_sign(&sk, b, o, &sig);
+    assert_eq(yantra_mobile_set_tls_pin_bound_ed25519(b, &sig, &pk), 1, "a bound pin on the mobile endpoint");
+    memset(b, 0x58, 256);
+    return 0;
+}
+
+fn everything_is_set(when): i64 {
+    test_group(when);
+    reads(yantra_web_host(), "grid.example.com", "the web host");
+    reads(yantra_mobile_host(), "farm.example.com", "the mobile host");
+    var caps = _mobile_caps("ios", "com.example");
+    assert(strstr(caps, "\"appium:deviceName\":\"iPhone 17\"") >= 0, "the iOS device");
+    assert(strstr(caps, "\"appium:platformVersion\":\"26.5\"") >= 0, "the iOS version");
+    assert(strstr(caps, "\"appium:udid\":\"00008140-UDID\"") >= 0, "the iOS UDID");
+    assert(strstr(caps, "\"appium:prebuiltWDAPath\":\"/wda/Runner.app\"") >= 0, "the WebDriverAgent path");
+    assert_eq(sandhi_tls_policy_has_flag(_yantra_web_pin_policy, SANDHI_TLS_POLICY_PINNED), 1,
+        "the bare pin still pins");
+    assert_eq(sandhi_tls_policy_has_flag(_yantra_mobile_pin_policy, SANDHI_TLS_POLICY_PINNED), 1,
+        "the bound pin still pins");
+    if (sandhi_tls_policy_has_flag(_yantra_web_pin_policy, SANDHI_TLS_POLICY_PINNED) == 1) {
+        reads(sandhi_tls_policy_pinned_hash(_yantra_web_pin_policy), SPKI, "to its hash");
+        reads(sandhi_tls_policy_pinned_hash(_yantra_mobile_pin_policy), SPKI, "to its hash");
+    }
+    assert_eq(_yantra_endpoint_ok("farm.example.com", 4723, 1, 0, _yantra_mobile_pin), 1, "its endpoint may open");
+    assert_eq(_yantra_endpoint_ok("other.example.com", 4723, 1, 0, _yantra_mobile_pin), 0, "another may not");
+    assert_eq(yantra_last_error(), YANTRA_ERR_VERIFY, "with VERIFY");
+    return 0;
+}
+
+fn case_settings(): i64 {
+    var step = arena_allocator_growable(STEP);
+    alloc_push(step);
+    set_everything();
+    alloc_pop();
+    reset_via(step);
+    var p = plant_in(step);
+    everything_is_set("settings made inside a scope that is gone");
+    assert_eq(words_changed(p), 0, "no word of the program's memory was written");
+    set_everything();
+    alloc_reset();
+    var q = plant_in(default_alloc());
+    everything_is_set("settings, after alloc_reset()");
+    assert_eq(words_changed(q), 0, "no word of the program's memory was written");
+    # An earlier answer stays readable: set, use another, and put it back.
+    var was = yantra_web_host();
+    yantra_web_set_host("other.example.com");
+    yantra_web_set_host(was);
+    reads(yantra_web_host(), "grid.example.com", "a host saved and put back");
+    yantra_web_set_tls(0);
+    yantra_mobile_set_tls(0);
+    yantra_web_set_host(0);
+    yantra_mobile_set_host(0);
+    return 0;
+}
+
+# The kept memory has room past its static part.
+fn case_settings_past_the_pool(): i64 {
+    test_group("more settings than the static pool holds");
+    var b = alloc(_YANTRA_KEEP_BYTES + 64);
+    memset(b, 97, _YANTRA_KEEP_BYTES + 32);
+    store8(b + _YANTRA_KEEP_BYTES + 32, 0);
+    yantra_mobile_set_ios_prebuilt_wda(b);
+    reads(_yantra_ios_prebuilt_wda, b, "a path longer than the pool");
+    var ok = 1;
+    for (var i = 0; i < 1000; i = i + 1) {
+        var h = alloc(48);
+        var o = _cdp_b_cstr(h, 0, "a-rather-long-host-name-number-");
+        o = _cdp_b_int(h, o, i);
+        store8(h + o, 0);
+        yantra_web_set_host(h);
+        if (streq(yantra_web_host(), h) != 1) { ok = 0; }
+    }
+    assert_eq(ok, 1, "a thousand hosts, each kept");
+    yantra_web_set_host(0);
+    yantra_mobile_set_ios_prebuilt_wda(0);
+    return 0;
+}
+
+# The message of a failed open names the stage and the driver's reason, so it is
+# built, not a literal. Through 1.3.2 it was a heap block kept in a global.
+fn case_error_message(): i64 {
+    test_group("the last error's message, after alloc_reset()");
+    yantra_set_open_retry(1, 0);
+    yantra_web_set_wd_port(1);
+    assert_eq(yantra_web_open("chrome"), 0, "nothing listens on port 1");
+    assert(strstr(yantra_last_error_str(), "WebDriver session create failed (stage=2 ") >= 0, "the message says so");
+    alloc_reset();
+    var p = plant_in(default_alloc());
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "the code is kept");
+    assert(strstr(yantra_last_error_str(), "WebDriver session create failed (stage=2 ") >= 0, "and the message");
+    assert_eq(words_changed(p), 0, "no word of the program's memory was written");
+    return 0;
+}
+
 fn main() {
     alloc_init();
     case_page_js();
     case_session_arena_grows_in_a_scope();
     case_close_returns_the_arena();
+    case_settings();
+    case_settings_past_the_pool();
+    case_error_message();
     return assert_summary();
 }
 
