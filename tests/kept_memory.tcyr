@@ -1,0 +1,100 @@
+# tests/kept_memory.tcyr — what yantra keeps across calls survives the program's
+# own memory management, offline (no browser or driver needed). CI-safe.
+#
+# A test program may reclaim memory between steps: alloc_reset() rewinds the
+# global heap, and an alloc_push scope is dropped with its arena. Both hand the
+# same addresses to the program's next allocations, so anything yantra keeps in
+# a global must not live there. Each case takes the state, reclaims, fills the
+# reclaimed memory with 0x55, and then checks that yantra still answers right
+# and that it wrote no filled byte. CHANGELOG [1.3.3]
+#
+# 1.3.1 did this for the session registry (tests/m5.tcyr, R1 - R4).
+
+include "lib/net.cyr"
+include "lib/mmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/dynlib.cyr"
+include "lib/fdlopen.cyr"
+include "lib/bayan.cyr"
+include "lib/hashmap.cyr"
+include "lib/tls.cyr"
+include "lib/ws.cyr"
+include "lib/sakshi.cyr"
+include "lib/sandhi.cyr"
+include "lib/thread.cyr"
+include "lib/thread_local.cyr"
+include "lib/sigil.cyr"
+include "src/main.cyr"
+include "src/runtime.cyr"
+include "src/security.cyr"
+include "src/protocol/cdp.cyr"
+include "src/protocol/webdriver.cyr"
+include "src/web.cyr"
+include "src/mobile.cyr"
+
+const PLANT = 1048576;
+
+# 1 MiB of 0x55 where the heap restarts (after a reset, the memory the last
+# epoch used), or from `a`.
+fn plant_in(a): i64 {
+    var p = alloc_via(a, PLANT);
+    if (p != 0) { memset(p, 0x55, PLANT); }
+    return p;
+}
+
+# How many of the plant's words something else has written.
+fn words_changed(p): i64 {
+    var n = 0;
+    for (var i = 0; i < PLANT; i = i + 8) {
+        if (load64(p + i) != 0x5555555555555555) { n = n + 1; }
+    }
+    return n;
+}
+
+# ── page JS ────────────
+# Through 1.3.2 each script was built on the heap at its first use and the
+# pointer kept: after a reset, whatever the program had put there was sent to
+# the page, so every click and type failed with NO_ELEMENT after 5 s.
+fn js_is_whole(when): i64 {
+    test_group(when);
+    assert(memeq(_yantra_js_check_fn(), "function(e,m){", 14) == 1, "the page check is a function");
+    assert(strstr(_yantra_js_check_fn(), "res(5)") >= 0, "the page check is whole");
+    assert(memeq(_cdp_js_point_body(), "if(!e||!e.isConnected", 21) == 1, "the click point script starts right");
+    assert(strstr(_cdp_js_point_body(), "return[Math.round(x*100),Math.round(y*100)];") >= 0,
+        "the click point script is whole");
+    assert(memeq(_cdp_js_type_tail(), ";e.focus();", 11) == 1, "the type script starts right");
+    assert(strstr(_cdp_js_type_tail(), "e.dispatchEvent(new Event(t,{bubbles:true}));return true;") >= 0,
+        "the type script is whole");
+    assert(memeq(_wd_clear_js(), "var e=arguments[0]", 18) == 1, "the clear script starts right");
+    assert(strstr(_wd_clear_js(), "e.dispatchEvent(new Event(\"input\",{bubbles:true}));return true;") >= 0,
+        "the clear script is whole");
+    var sc = _wd_check_script(default_alloc(), 1);
+    assert(memeq(sc, "return (function(e,m){", 22) == 1, "the WebDriver check script starts right");
+    assert(strstr(sc, ")(arguments[0],1);") >= 0, "the WebDriver check script is whole");
+    return 0;
+}
+
+fn case_page_js(): i64 {
+    var step = arena_allocator_growable(65536);
+    alloc_push(step);
+    js_is_whole("page JS, first used inside a scope");
+    alloc_pop();
+    reset_via(step);
+    var p = plant_in(step);
+    js_is_whole("page JS, after the scope's memory was reused");
+    assert_eq(words_changed(p), 0, "no word of the program's memory was written");
+    alloc_reset();
+    var q = plant_in(default_alloc());
+    js_is_whole("page JS, after alloc_reset()");
+    assert_eq(words_changed(q), 0, "no word of the program's memory was written");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    case_page_js();
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);

@@ -530,21 +530,14 @@ fn wd_click(wd, elem): i64 {
 # contenteditable's contents, or a value set through the prototype's setter
 # with an input event (an empty field is left alone). W3C Element Clear does
 # the same, but chromedriver takes ~20 ms over it, more than the typing.
-var _wd_clear_src = 0;
 fn _wd_clear_js(): i64 {
-    if (_wd_clear_src != 0) { return _wd_clear_src; }
-    var b = alloc(768);
-    if (b == 0) { return 0; }
-    var o = _cdp_b_cstr(b, 0, "var e=arguments[0],tn=e.tagName;");
-    o = _cdp_b_cstr(b, o, "if(e.isContentEditable&&tn!=\"INPUT\"&&tn!=\"TEXTAREA\"&&tn!=\"SELECT\")");
-    o = _cdp_b_cstr(b, o, "{e.innerHTML=\"\";return true;}");
-    o = _cdp_b_cstr(b, o, "if(!(\"value\"in e)||e.value===\"\")return true;var p=Object.getPrototypeOf(e),d;");
-    o = _cdp_b_cstr(b, o, "while(p&&!(d=Object.getOwnPropertyDescriptor(p,\"value\")))p=Object.getPrototypeOf(p);");
-    o = _cdp_b_cstr(b, o, "if(d&&d.set)d.set.call(e,\"\");else e.value=\"\";");
-    o = _cdp_b_cstr(b, o, "e.dispatchEvent(new Event(\"input\",{bubbles:true}));return true;");
-    store8(b + o, 0);
-    _wd_clear_src = b;
-    return b;
+    return "var e=arguments[0],tn=e.tagName;" +
+        "if(e.isContentEditable&&tn!=\"INPUT\"&&tn!=\"TEXTAREA\"&&tn!=\"SELECT\")" +
+        "{e.innerHTML=\"\";return true;}" +
+        "if(!(\"value\"in e)||e.value===\"\")return true;var p=Object.getPrototypeOf(e),d;" +
+        "while(p&&!(d=Object.getOwnPropertyDescriptor(p,\"value\")))p=Object.getPrototypeOf(p);" +
+        "if(d&&d.set)d.set.call(e,\"\");else e.value=\"\";" +
+        "e.dispatchEvent(new Event(\"input\",{bubbles:true}));return true;";
 }
 
 # Type text into an element by id, replacing its value: empty it, then W3C
@@ -664,20 +657,13 @@ fn wd_attr(wd, elem, name): i64 {
 # _wd_fail_ck says: _YANTRA_CK_NONE (the wait loop locates the element again)
 # unless the session is gone.
 
-# "return (<check fn>)(arguments[0],<mode>);" — built once per mode. Through
-# 1.2.0 it was rebuilt on every pass of the wait. CHANGELOG [1.2.1]
-var _wd_check_scripts = 0;
-fn _wd_check_script(mode): i64 {
-    if (_wd_check_scripts == 0) {
-        _wd_check_scripts = alloc(64);
-        if (_wd_check_scripts == 0) { return 0; }
-        memset(_wd_check_scripts, 0, 64);
-    }
+# "return (<check fn>)(arguments[0],<mode>);", in `a`, the call's arena. Through
+# 1.3.2 one per mode was built on the heap and kept: after an alloc_reset() the
+# table of them was the program's memory. CHANGELOG [1.3.3]
+fn _wd_check_script(a, mode): i64 {
     if (mode < 0 || mode > 7) { return 0; }
-    var s = load64(_wd_check_scripts + mode * 8);
-    if (s != 0) { return s; }
     var fnsrc = _yantra_js_check_fn();
-    var buf = alloc(strlen(fnsrc) + 48);
+    var buf = alloc_via(a, strlen(fnsrc) + 48);
     if (buf == 0) { return 0; }
     var o = _cdp_b_cstr(buf, 0, "return (");
     o = _cdp_b_cstr(buf, o, fnsrc);
@@ -685,7 +671,6 @@ fn _wd_check_script(mode): i64 {
     o = _cdp_b_int(buf, o, mode);
     o = _cdp_b_cstr(buf, o, ");");
     store8(buf + o, 0);
-    store64(_wd_check_scripts + mode * 8, buf);
     return buf;
 }
 
@@ -696,7 +681,7 @@ fn _wd_check_script(mode): i64 {
 fn _wd_check_web(wd, el, mode): i64 {
     if (mode == _YANTRA_MODE_ATTACHED) { return _YANTRA_CK_READY; }
     var a = _wd_begin(wd);
-    var hr = _wd_exec(wd, a, _wd_check_script(mode), _wd_elem_args(a, el, 0), _WD_SMALL_BYTES);
+    var hr = _wd_exec(wd, a, _wd_check_script(a, mode), _wd_elem_args(a, el, 0), _WD_SMALL_BYTES);
     if (_wd_ok(hr) == 0) { return _wd_fail_ck(a, hr, 0); }
     var v = _wd_value(a, hr);
     if (v == 0 || json_v_is_int(v) == 0) { return _YANTRA_CK_NONE; }

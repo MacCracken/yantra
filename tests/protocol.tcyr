@@ -292,9 +292,9 @@ fn case_wd_urls(): i64 {
     var o = _wd_b_pct(b, 0, "data-a?b c");
     store8(b + o, 0);
     assert_streq(b, "data-a%3fb%20c", "an attribute name is percent-encoded");
-    assert(_wd_check_script(1) == _wd_check_script(1), "the check script is built once per mode");
-    assert(strstr(_wd_check_script(2), ")(arguments[0],2);") >= 0, "the check script carries its mode");
-    assert_eq(_wd_check_script(9), 0, "an unknown mode has no script");
+    var a = default_alloc();
+    assert(strstr(_wd_check_script(a, 2), ")(arguments[0],2);") >= 0, "the check script carries its mode");
+    assert_eq(_wd_check_script(a, 9), 0, "an unknown mode has no script");
     return 0;
 }
 
