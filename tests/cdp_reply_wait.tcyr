@@ -92,6 +92,25 @@ fn case_many_events(): i64 {
     return 0;
 }
 
+# A dialog whose text holds half of a UTF-16 pair is still answered (its event
+# could not be parsed, so the page stayed blocked), and so is the reply read.
+fn case_half_a_character(): i64 {
+    test_group("half of a UTF-16 pair in what the browser sends");
+    var peer[8];
+    var cdp = session(&peer);
+    var b = alloc(1024);
+    var dialog = "{\"method\":\"Page.javascriptDialogOpening\",\"params\":" +
+        "{\"message\":\"\\ud83d\",\"type\":\"alert\"}}";
+    var n = b_frame(b, 0, dialog);
+    n = b_reply(b, n, 1, "ab\\ud83d");
+    sys_write(load64(&peer), b, n);
+    reads(cdp, "ab\xEF\xBF\xBD", "the reply reads with U+FFFD");
+    assert_eq(load64(cdp + 16), 2, "the dialog was answered (a second command went out)");
+    cdp_close(cdp);
+    sys_close(load64(&peer));
+    return 0;
+}
+
 fn case_late_reply(): i64 {
     test_group("a reply that comes too late");
     var peer[8];
@@ -138,6 +157,7 @@ fn main() {
     alloc_init();
     assert_eq(_cdp_reply_timeout_ms, 30000, "a command waits 30 s for its reply");
     case_many_events();
+    case_half_a_character();
     case_late_reply();
     return assert_summary();
 }

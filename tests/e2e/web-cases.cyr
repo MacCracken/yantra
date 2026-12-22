@@ -321,6 +321,16 @@ fn e2e_dialog_cases(s): i64 {
     return 0;
 }
 
+# JS text cut in the middle of a character (half of a UTF-16 pair) reads with
+# U+FFFD in its place, as a page's own TextEncoder writes it.
+fn e2e_cut_character_case(s): i64 {
+    assert(_e2e_page(s, "<p id=cut></p>") == 1, "cut character: build the page");
+    _e2e_reads(yantra_eval_str(s, "'ab\\ud83d'"), "ab\xEF\xBF\xBD", "cut character: eval_str");
+    yantra_eval_bool(s, "(document.getElementById('cut').textContent='ab\\ud83d\\ude00\\ude00c',true)");
+    _e2e_reads(yantra_text(s, "#cut"), "ab\xF0\x9F\x98\x80\xEF\xBF\xBDc", "cut character: text keeps the whole pair");
+    return 0;
+}
+
 # After yantra_close(s): the closed session fails at once with CONNECT, and a
 # second close is a no-op (1.2.1: a verb on a closed session waited out the
 # deadline; over CDP a second close closed the socket's number again).

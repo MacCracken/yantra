@@ -298,6 +298,35 @@ fn case_wd_urls(): i64 {
     return 0;
 }
 
+# JSON holding half of a UTF-16 pair (JS text cut in the middle of a character)
+# reads with U+FFFD in its place (1.3.3: it could not be read at all).
+fn mended(json): i64 {
+    var n = strlen(json);
+    var b = alloc(n + 1);
+    memcpy(b, json, n + 1);    # a reply is parsed, and mended, in its own buffer
+    var got = _wd_value_str(default_alloc(), reply(200, b, 0));
+    if (got == 0) { return "(none)"; }
+    return got;
+}
+fn case_half_a_character(): i64 {
+    assert_streq(mended("{\"value\":\"ab\\ud83d\"}"), "ab\xEF\xBF\xBD", "a first half at the end");
+    assert_streq(mended("{\"value\":\"\\uDE00b\"}"), "\xEF\xBF\xBDb", "a second half alone");
+    assert_streq(mended("{\"value\":\"\\ud83d\\ud83d\\ude00\"}"), "\xEF\xBF\xBD\xF0\x9F\x98\x80",
+        "a first half before a whole pair");
+    assert_streq(mended("{\"value\":\"\\\\ud83d \\ud83d\"}"), "\\ud83d \xEF\xBF\xBD",
+        "an escaped backslash before a u is text, not an escape");
+    assert_streq(mended("{\"value\":\"\\ud83d\\n\"}"), "\xEF\xBF\xBD\n", "a first half before another escape");
+    assert_streq(mended("{\"value\":\"x\\ud83d"), "(none)", "a cut-off reply is still refused");
+    assert_streq(mended("{\"value\":nope}"), "(none)", "and so is text that is not JSON");
+    var whole = "{\"v\":\"\\ud83d\\ude00\\u00e9\"}";
+    var n = strlen(whole);
+    var b = alloc(n + 1);
+    memcpy(b, whole, n + 1);
+    assert_eq(_yantra_json_mend(b, n), 0, "a whole pair needs no mending");
+    assert_streq(b, whole, "and is left as it was");
+    return 0;
+}
+
 # The capabilities each browser is asked for: whole JSON, with a dialog dismissed
 # rather than reported against the next command (1.3.3).
 fn case_web_caps(): i64 {
@@ -346,6 +375,7 @@ fn main() {
     case_cdp_real_click();
     case_cdp_truthy_and_http();
     case_web_caps();
+    case_half_a_character();
     case_setters_copy();
     return assert_summary();
 }

@@ -116,6 +116,58 @@ fn _cdp_b_jsesc(buf, off, s): i64 {
     return off;
 }
 
+# ── JSON a page or driver sends ────────────
+
+# The value of the \uXXXX escape at s + i, in a text of n bytes; -1 when there is
+# none there.
+fn _yantra_u_escape(s, i, n): i64 {
+    if (i + 6 > n) { return 0 - 1; }
+    if (load8(s + i) != 92 || load8(s + i + 1) != 117) { return 0 - 1; }
+    var v = 0;
+    for (var k = 2; k < 6; k = k + 1) {
+        var c = load8(s + i + k) & 255;
+        if (c >= 48 && c <= 57) { c = c - 48; }
+        elif (c >= 97 && c <= 102) { c = c - 87; }
+        elif (c >= 65 && c <= 70) { c = c - 55; }
+        else { return 0 - 1; }
+        v = v * 16 + c;
+    }
+    return v;
+}
+
+# Rewrite, in place, each \uD800 - \uDFFF escape in the n bytes of JSON at s that
+# has no partner to \ufffd; how many there were.
+fn _yantra_json_mend(s, n): i64 {
+    var mended = 0;
+    var i = 0;
+    while (i < n) {
+        if (load8(s + i) != 92) { i = i + 1; continue; }
+        var u = _yantra_u_escape(s, i, n);
+        if (u < 0xD800 || u > 0xDFFF) { i = i + 2; continue; }    # the backslash and what it escapes
+        if (u < 0xDC00) {
+            var lo = _yantra_u_escape(s, i + 6, n);
+            if (lo >= 0xDC00 && lo <= 0xDFFF) { i = i + 12; continue; }
+        }
+        memcpy(s + i + 2, "fffd", 4);
+        mended = mended + 1;
+        i = i + 6;
+    }
+    return mended;
+}
+
+# Parse the n bytes of JSON at s in `a` (json_v, or 0). A JS string may hold half
+# of a UTF-16 pair (text cut in the middle of a character), which a browser
+# writes as an escape with no partner. bayan refuses the whole text for it,
+# since it stands for no character; it reads as U+FFFD here, as in a page's own
+# TextEncoder. Through 1.3.2 such a text could not be read, and an eval_str of
+# one answered 0 with no error. CHANGELOG [1.3.3]
+fn _yantra_json_parse(a, s, n): i64 {
+    var v = bayan_json_v_parse_buf_a(a, s, n);
+    if (v != 0) { return v; }
+    if (_yantra_json_mend(s, n) == 0) { return 0; }
+    return bayan_json_v_parse_buf_a(a, s, n);
+}
+
 # Does cstr s start with literal lit?
 fn _yantra_starts(s, lit): i64 {
     var L = strlen(lit);
@@ -449,7 +501,7 @@ fn _cdp_await(cdp, a, want): i64 {
         if (_yantra_starts(data, "{\"method\":") == 1) {
             if (_yantra_starts(data, "{\"method\":\"Page.javascriptDialogOpening\"") == 0) { continue; }
         }
-        var v = bayan_json_v_parse_buf_a(a, data, load64(&len));
+        var v = _yantra_json_parse(a, data, load64(&len));
         if (v == 0) {
             if (_cdp_raw_id(data) == want) { return 0; }
             continue;

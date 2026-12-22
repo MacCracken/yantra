@@ -68,6 +68,7 @@ fn main() {
     # 1.2.0: actionability, the element-state verbs, decoded strings.
     e2e_web_cases(s, 1);
     e2e_dialog_cases(s);
+    e2e_cut_character_case(s);
 
     # 1.2.1: a refused connection fails navigate (it returned 1, on Chrome's error
     # page). A high port nothing listens on: port 1 Chrome blocks before connecting.

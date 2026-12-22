@@ -208,7 +208,7 @@ fn _wd_ok(hr): i64 {
 fn _wd_body_value(a, hr): i64 {
     var body = sandhi_http_body(hr);
     if (body == 0) { return 0; }
-    var root = bayan_json_v_parse_buf_a(a, body, sandhi_http_body_len(hr));
+    var root = _yantra_json_parse(a, body, sandhi_http_body_len(hr));
     if (root == 0) { return 0; }
     return bayan_json_v_obj_get_by_cstr(root, "value");
 }
@@ -589,13 +589,17 @@ fn _wd_exec(wd, a, script, args, bytes): i64 {
 # only text a native element has. The drivers' Get Element Text does not agree
 # across browsers: for <p>x<br>y</p> chromedriver 158 answers "x\ny" and
 # safaridriver (Safari 27.2) answers "xy".
+# 1.3.3: a string is made whole in the page (toWellFormed: half of a UTF-16 pair
+# becomes U+FFFD), here, in wd_attr and in wd_eval_str: geckodriver cannot read
+# the other form and answers an error in its place (_yantra_json_parse).
 fn wd_text(wd, elem): i64 {
     if (wd_alive(wd) == 0) { return 0; }
     var a = _wd_begin(wd);
     if (wd_is_mobile(wd) == 1) {
         return _wd_value_str(a, _wd_get(wd, a, _wd_el_path(a, elem, "/text"), _WD_CALL_MS, _WD_BIG_BYTES));
     }
-    var js = "var e=arguments[0];return e.innerText!=null?e.innerText:e.textContent;";
+    var js = "var e=arguments[0],t=e.innerText!=null?e.innerText:e.textContent;" +
+        "return t!=null&&t.toWellFormed?t.toWellFormed():t;";
     return _wd_value_str(a, _wd_exec(wd, a, js, _wd_elem_args(a, elem, 0), _WD_BIG_BYTES));
 }
 
@@ -640,7 +644,7 @@ fn wd_attr(wd, elem, name): i64 {
         store8(tail + o, 0);
         return _wd_value_str(a, _wd_get(wd, a, _wd_el_path(a, elem, tail), _WD_CALL_MS, _WD_BIG_BYTES));
     }
-    var js = "return arguments[0].getAttribute(arguments[1]);";
+    var js = "var t=arguments[0].getAttribute(arguments[1]);return t!=null&&t.toWellFormed?t.toWellFormed():t;";
     return _wd_value_str(a, _wd_exec(wd, a, js, _wd_elem_args(a, elem, name), _WD_BIG_BYTES));
 }
 
@@ -721,11 +725,13 @@ fn wd_check(wd, el, mode): i64 {
 }
 
 # A bare JS expression's value as a cstr (awaited when it is a promise), or 0.
-# W3C execute runs a function body, so the expression is wrapped in a `return`.
+# W3C execute runs a function body, so the expression is wrapped in a `return`,
+# and a string made whole (wd_text).
 fn wd_eval_str(wd, expr): i64 {
     if (expr == 0 || wd_alive(wd) == 0) { return 0; }
     var a = _wd_begin(wd);
-    var js = _yantra_js_wrap(a, "return (", expr, ");");
+    var tail = ")).then(function(v){return typeof v==\"string\"&&v.toWellFormed?v.toWellFormed():v;});";
+    var js = _yantra_js_wrap(a, "return Promise.resolve((", expr, tail);
     return _wd_value_str(a, _wd_exec(wd, a, js, "[]", _WD_BIG_BYTES));
 }
 
