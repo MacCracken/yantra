@@ -60,7 +60,7 @@ fn words_changed(p): i64 {
 # the page, so every click and type failed with NO_ELEMENT after 5 s.
 fn js_is_whole(when): i64 {
     test_group(when);
-    assert(memeq(_yantra_js_check_fn(), "function(e,m){", 14) == 1, "the page check is a function");
+    assert(memeq(_yantra_js_check_fn(), "function(e,m,w){", 16) == 1, "the page check is a function");
     assert(strstr(_yantra_js_check_fn(), "res(5)") >= 0, "the page check is whole");
     assert(memeq(_cdp_js_point_body(), "if(!e||!e.isConnected", 21) == 1, "the click point script starts right");
     assert(strstr(_cdp_js_point_body(), "return[Math.round(x*100),Math.round(y*100)];") >= 0,
@@ -72,8 +72,8 @@ fn js_is_whole(when): i64 {
     assert(strstr(_wd_clear_js(), "e.dispatchEvent(new Event(\"input\",{bubbles:true}));return true;") >= 0,
         "the clear script is whole");
     var sc = _wd_check_script(default_alloc(), 1);
-    assert(memeq(sc, "return (function(e,m){", 22) == 1, "the WebDriver check script starts right");
-    assert(strstr(sc, ")(arguments[0],1);") >= 0, "the WebDriver check script is whole");
+    assert(memeq(sc, "return (function(e,m,w){", 24) == 1, "the WebDriver check script starts right");
+    assert(strstr(sc, ")(arguments[0],1,1);") >= 0, "the WebDriver check script is whole");
     return 0;
 }
 

@@ -1178,7 +1178,7 @@ fn _cdp_js_text(a, sel): i64 {
 fn _cdp_js_attr(a, sel, name): i64 { return _cdp_js_el(a, sel, "return e?e.getAttribute(", name, "):null;"); }
 
 # ── actionability (page JS, shared with webdriver.cyr) ────────────
-# One function, `(function(e,m){…})`, answers whether element `e` is ready for
+# One function, `(function(e,m,w){…})`, answers whether element `e` is ready for
 # mode `m`. CDP calls it on its own lookup of the selector; WebDriver calls it
 # with the W3C element as arguments[0]. The numbers are src/main.cyr's, and
 # tests/actionability.tcyr pins that they still are:
@@ -1203,8 +1203,10 @@ fn _cdp_js_attr(a, sel, name): i64 { return _cdp_js_el(a, sel, "return e?e.getAt
 # tried: an inline element broken over two lines has a box whose centre is on
 # neither piece, so a wrapped link was "covered by another element" on every web
 # backend. CHANGELOG [1.3.3]
+# With `w` true (WebDriver) only the first piece is tried: that is where a driver
+# clicks (W3C Element Click), so another piece in the clear is no reason to act.
 fn _yantra_js_check_fn(): i64 {
-    return "function(e,m){if(!e||!e.isConnected)return 0;if(e.nodeType!==1)return 8;" +
+    return "function(e,m,w){if(!e||!e.isConnected)return 0;if(e.nodeType!==1)return 8;" +
         "if(m==0||m==5)return 1;" +
         "var r=e.getBoundingClientRect(),s=getComputedStyle(e);" +
         "var v=s.visibility==\"visible\"&&r.width>0&&r.height>0,d=e.matches(\":disabled\");" +
@@ -1222,8 +1224,8 @@ fn _yantra_js_check_fn(): i64 {
         "if(x<0||y<0||x>=vw||y>=vh){" +
         "e.scrollIntoView({block:\"center\",inline:\"center\"});" +
         "b=e.getBoundingClientRect();x=b.x+b.width/2;y=b.y+b.height/2;}" +
-        "if(at(x,y))return res(1);for(var q of e.getClientRects())" +
-        "if(q.width>0&&q.height>0&&at(q.x+q.width/2,q.y+q.height/2))return res(1);res(6);});});});}";
+        "if(at(x,y))return res(1);for(var q of e.getClientRects())if(q.width>0&&q.height>0){" +
+        "if(at(q.x+q.width/2,q.y+q.height/2))return res(1);if(w)break;}res(6);});});});}";
 }
 
 # (function(){var e;try{e=<find sel>}catch(x){return 8}return(<check fn>)(e,<mode>)})()

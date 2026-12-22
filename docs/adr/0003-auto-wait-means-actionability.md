@@ -190,5 +190,6 @@ user clicks it without trouble. Now:
   CDP the click goes to the first one that is hit;
 - an element covered on every piece is still "covered by another element".
 
-Over WebDriver the driver picks the point, the centre of the first piece (W3C Element Click). If
-only that piece is covered, the click fails as an ACTION error.
+Over WebDriver the driver picks the point, the centre of the first piece (W3C Element Click), so
+there the first piece is the only one tried after the centre. While that piece is covered the wait
+goes on, even when another piece is in the clear.

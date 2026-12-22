@@ -276,6 +276,7 @@ fn case_cdp_real_click(): i64 {
     assert(strstr(js, "return[Math.round(x*100),Math.round(y*100)];") >= 0, "the click point is two integers");
     assert(strstr(js, "of e.getClientRects()") >= 0, "the click point tries each piece of a wrapped element");
     assert(strstr(_yantra_js_check_fn(), "of e.getClientRects()") >= 0, "and so does the page check");
+    assert(strstr(_yantra_js_check_fn(), "if(w)break;") >= 0, "but only the first piece over WebDriver");
     return 0;
 }
 
@@ -293,7 +294,7 @@ fn case_wd_urls(): i64 {
     store8(b + o, 0);
     assert_streq(b, "data-a%3fb%20c", "an attribute name is percent-encoded");
     var a = default_alloc();
-    assert(strstr(_wd_check_script(a, 2), ")(arguments[0],2);") >= 0, "the check script carries its mode");
+    assert(strstr(_wd_check_script(a, 2), ")(arguments[0],2,1);") >= 0, "the check script carries its mode, and the first-piece rule");
     assert_eq(_wd_check_script(a, 9), 0, "an unknown mode has no script");
     return 0;
 }

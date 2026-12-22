@@ -149,6 +149,18 @@ fn _e2e_wrapped_link_case(s, is_cdp): i64 {
     assert_streq(yantra_last_error_str(), "element not actionable: covered by another element",
         "wrapped link, all of it covered: the reason");
     _yantra_wait_timeout_ms = budget;
+
+    # Three lines, the first two under a cover that goes after 600 ms, the third in
+    # the clear. A driver clicks the first piece, so over WebDriver the click waits
+    # for it (it was sent at once, and failed: "element click intercepted"). Over
+    # CDP it goes to the third piece at once.
+    var tall = "<a id=tall onclick='window.hits++'>one<br>two<br>three</a><div id=lid></div>";
+    assert(_e2e_page(s, tall) == 1, "a cover that goes: build the page");
+    yantra_eval_bool(s, "(window.lid=document.getElementById('lid'),lid.style='position:fixed;left:0;top:0;'+" +
+        "'width:600px;height:'+document.getElementById('tall').getClientRects()[2].top+'px'," +
+        "setTimeout(function(){lid.remove()},600),true)");
+    assert(yantra_click(s, "#tall") == 1, "a cover that goes from a link's first pieces: click");
+    assert(yantra_eval_bool(s, "window.hits===1") == 1, "a cover that goes: the link got the click");
     return 0;
 }
 
