@@ -366,21 +366,20 @@ fn _yantra_click_now(session, selector, what): i64 {
 }
 
 # ── capabilities (WebDriver) ────────────
+# unhandledPromptBehavior "dismiss" (1.3.3): a JS dialog is dismissed, as over
+# CDP (_cdp_on_dialog). W3C's default also dismisses it, but fails the next
+# command with "unexpected alert open", whatever that was: eval_str answered 0
+# and is_visible 0 with no error, and a navigate did not happen. Not asked of
+# Safari, whose driver has not been seen to accept it.
 
 fn _web_caps_chrome(): i64 {
-    var b = alloc(256);
-    var o = _cdp_b_cstr(b, 0, "{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"chrome\",");
-    o = _cdp_b_cstr(b, o, "\"goog:chromeOptions\":{\"args\":[");
-    o = _cdp_b_cstr(b, o, "\"--headless=new\",\"--no-sandbox\",\"--disable-gpu\"]}}}}");
-    store8(b + o, 0);
-    return b;
+    return "{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"chrome\"," +
+        "\"unhandledPromptBehavior\":\"dismiss\",\"goog:chromeOptions\":{\"args\":[" +
+        "\"--headless=new\",\"--no-sandbox\",\"--disable-gpu\"]}}}}";
 }
 fn _web_caps_firefox(): i64 {
-    var b = alloc(192);
-    var o = _cdp_b_cstr(b, 0, "{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"firefox\",");
-    o = _cdp_b_cstr(b, o, "\"moz:firefoxOptions\":{\"args\":[\"-headless\"]}}}}");
-    store8(b + o, 0);
-    return b;
+    return "{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"firefox\"," +
+        "\"unhandledPromptBehavior\":\"dismiss\",\"moz:firefoxOptions\":{\"args\":[\"-headless\"]}}}}";
 }
 # WebKit rides WebKitGTK's WebKitWebDriver, which advertises browserName
 # "WebKitGTK" — so a hardcoded "webkit" (a Playwright-ism, not a WebDriver
@@ -388,7 +387,7 @@ fn _web_caps_firefox(): i64 {
 # entirely: the endpoint already *is* the WebKit browser, so "match whatever
 # this driver controls" is both spec-correct and what yantra means by "webkit".
 fn _web_caps_webkit(): i64 {
-    return "{\"capabilities\":{\"alwaysMatch\":{}}}";
+    return "{\"capabilities\":{\"alwaysMatch\":{\"unhandledPromptBehavior\":\"dismiss\"}}}";
 }
 # Apple's safaridriver (built into macOS) uses browserName "safari" — distinct
 # from Playwright's "webkit" (webkitwebdriver/MiniBrowser). Run the driver with

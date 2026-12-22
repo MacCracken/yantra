@@ -20,8 +20,9 @@ yantra_type(s, "#name", "alice"); # waits until #name is typeable, then replaces
 `yantra_navigate` returns 0 with `YANTRA_ERR_NAV` when the navigation fails (a
 refused or invalid URL) or the page has not finished loading after 30 s.
 `yantra_type` replaces the field's value on every backend, like Playwright's
-`fill`. A JS dialog (`alert`, `confirm`, `prompt`) is dismissed, as WebDriver's
-default does; a `beforeunload` prompt is accepted.
+`fill`. A JS dialog (`alert`, `confirm`, `prompt`) is dismissed and the next verb
+goes on as if it had not opened; a `beforeunload` prompt is accepted. On Safari
+the driver's default still fails the one verb after a dialog.
 
 What each verb waits for (since 1.2.0;
 [ADR 0003](../adr/0003-auto-wait-means-actionability.md)):

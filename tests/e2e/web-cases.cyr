@@ -304,6 +304,23 @@ fn e2e_web_cases(s, is_cdp): i64 {
     return 0;
 }
 
+# The verb after a click that opened a dialog. WebDriver's default dismisses the
+# dialog but fails that verb ("unexpected alert open"), so each of these read
+# wrong or failed, some with no error; CDP answers the dialog itself.
+fn e2e_dialog_cases(s): i64 {
+    assert(_e2e_page(s, "<button id=boom onclick='alert(1)'>go</button><p id=para>para</p>") == 1,
+        "dialog: build the page");
+    assert(yantra_click(s, "#boom") == 1, "dialog: click opens an alert");
+    _e2e_reads(yantra_eval_str(s, "'x'"), "x", "dialog: eval_str right after");
+    assert(yantra_click(s, "#boom") == 1, "dialog: click again");
+    assert(yantra_is_visible(s, "#para") == 1, "dialog: is_visible right after");
+    assert(yantra_click(s, "#boom") == 1, "dialog: click again");
+    assert(yantra_url(s) != 0, "dialog: url right after");
+    assert(yantra_click(s, "#boom") == 1, "dialog: click again");
+    assert(yantra_navigate(s, "data:text/html,<body></body>") == 1, "dialog: navigate right after");
+    return 0;
+}
+
 # After yantra_close(s): the closed session fails at once with CONNECT, and a
 # second close is a no-op (1.2.1: a verb on a closed session waited out the
 # deadline; over CDP a second close closed the socket's number again).

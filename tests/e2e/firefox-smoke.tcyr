@@ -53,6 +53,7 @@ fn main() {
 
     # 1.2.0: actionability, the element-state verbs, decoded strings.
     e2e_web_cases(s, 0);
+    e2e_dialog_cases(s);
 
     yantra_close(s);
     e2e_after_close(s);

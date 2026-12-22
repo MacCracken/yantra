@@ -298,6 +298,26 @@ fn case_wd_urls(): i64 {
     return 0;
 }
 
+# The capabilities each browser is asked for: whole JSON, with a dialog dismissed
+# rather than reported against the next command (1.3.3).
+fn case_web_caps(): i64 {
+    var chrome = "{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"chrome\"," +
+        "\"unhandledPromptBehavior\":\"dismiss\",\"goog:chromeOptions\":{\"args\":[" +
+        "\"--headless=new\",\"--no-sandbox\",\"--disable-gpu\"]}}}}";
+    assert_streq(_web_caps_chrome(), chrome, "chrome's capabilities");
+    assert_eq(caps_prompt_is_dismiss(_web_caps_chrome()), 1, "chrome: a dialog is dismissed");
+    assert_eq(caps_prompt_is_dismiss(_web_caps_firefox()), 1, "firefox: a dialog is dismissed");
+    assert_eq(caps_prompt_is_dismiss(_web_caps_webkit()), 1, "webkit: a dialog is dismissed");
+    assert_eq(caps_prompt_is_dismiss(_web_caps_safari()), 0, "safari: its driver is not asked");
+    return 0;
+}
+fn caps_prompt_is_dismiss(caps): i64 {
+    var root = json_v_parse_buf(caps, strlen(caps));
+    if (root == 0) { return 0 - 1; }
+    var always = bayan_json_v_obj_get_by_cstr(bayan_json_v_obj_get_by_cstr(root, "capabilities"), "alwaysMatch");
+    return _cdp_jstr_is(bayan_json_v_obj_get_by_cstr(always, "unhandledPromptBehavior"), "dismiss");
+}
+
 fn case_setters_copy(): i64 {
     var host = alloc(32);
     memcpy(host, "grid.example", 13);
@@ -325,6 +345,7 @@ fn main() {
     case_wd_bodies();
     case_cdp_real_click();
     case_cdp_truthy_and_http();
+    case_web_caps();
     case_setters_copy();
     return assert_summary();
 }
