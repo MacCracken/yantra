@@ -85,12 +85,12 @@ fn yantra_mobile_allow_plaintext(on): i64 { _yantra_mobile_plain_ok = on; return
 # Pin the Appium endpoint by a signed descriptor naming it (host:port) and an
 # expiry. Returns 1, or 0 with the error set.
 fn yantra_mobile_set_tls_pin_bound_ed25519(desc, ed_sig, ed_pk): i64 {
-    var p = _yantra_pin_bound(desc, ed_sig, ed_pk, 0, 0, SIG_ALG_ED25519);
+    var p = _yantra_pin_bound(desc, ed_sig, ed_pk, 0, 0, SIG_ALG_ED25519, _yantra_mobile_pin);
     if (p == 0) { return 0; }
     return _mobile_take_pin(p);
 }
 fn yantra_mobile_set_tls_pin_bound_hybrid(desc, ed_sig, ed_pk, mldsa_sig, mldsa_pk): i64 {
-    var p = _yantra_pin_bound(desc, ed_sig, ed_pk, mldsa_sig, mldsa_pk, SIG_ALG_HYBRID);
+    var p = _yantra_pin_bound(desc, ed_sig, ed_pk, mldsa_sig, mldsa_pk, SIG_ALG_HYBRID, _yantra_mobile_pin);
     if (p == 0) { return 0; }
     return _mobile_take_pin(p);
 }

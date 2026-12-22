@@ -244,6 +244,12 @@ fn case_settings(): i64 {
     var q = plant_in(default_alloc());
     everything_is_set("settings, after alloc_reset()");
     assert_eq(words_changed(q), 0, "no word of the program's memory was written");
+    # A program may pin before every open: the same pin again takes nothing more.
+    var bound = _yantra_mobile_pin;
+    var bare = _yantra_web_pin_policy;
+    set_everything();
+    assert_eq(_yantra_mobile_pin, bound, "the same bound pin again is the one that was kept");
+    assert_eq(_yantra_web_pin_policy, bare, "and so is the same bare pin");
     # An earlier answer stays readable: set, use another, and put it back.
     var was = yantra_web_host();
     yantra_web_set_host("other.example.com");
@@ -261,6 +267,13 @@ fn case_settings_past_the_pool(): i64 {
     test_group("more settings than the static pool holds");
     var b = alloc(_YANTRA_KEEP_BYTES + 64);
     memset(b, 97, _YANTRA_KEEP_BYTES + 32);
+    store8(b + _YANTRA_KEEP_BYTES - 200, 0);
+    yantra_mobile_set_ios_prebuilt_wda(b);
+    reads(_yantra_ios_prebuilt_wda, b, "a path longer than what is left of the pool");
+    yantra_web_set_host("short.example.com");
+    var h0 = yantra_web_host();
+    assert(h0 >= &_yantra_keep_pool && h0 < &_yantra_keep_pool + _YANTRA_KEEP_BYTES, "a short host still fits in it");
+    store8(b + _YANTRA_KEEP_BYTES - 200, 97);
     store8(b + _YANTRA_KEEP_BYTES + 32, 0);
     yantra_mobile_set_ios_prebuilt_wda(b);
     reads(_yantra_ios_prebuilt_wda, b, "a path longer than the pool");
@@ -274,6 +287,11 @@ fn case_settings_past_the_pool(): i64 {
         if (streq(yantra_web_host(), h) != 1) { ok = 0; }
     }
     assert_eq(ok, 1, "a thousand hosts, each kept");
+    # Small settings share a mapping: each took a page of its own, 16 KB for a pin.
+    yantra_web_set_host("one.example.com");
+    var one = yantra_web_host();
+    yantra_web_set_host("two.example.com");
+    assert_eq(yantra_web_host() - one, 16, "two settings past the pool are side by side");
     yantra_web_set_host(0);
     yantra_mobile_set_ios_prebuilt_wda(0);
     return 0;

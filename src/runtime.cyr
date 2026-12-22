@@ -99,21 +99,25 @@ fn _yantra_span_exit(): i64 {
 # ── settings (hosts, iOS options, TLS pins) ────────────
 # What a setter keeps is read at every later open, so it lives in memory that no
 # alloc_reset() and no alloc_push scope takes: a static pool, the same on every
-# target, and past it a mapping per block. cx and agnos cannot map, so there a
+# target, and past it mappings of 64 KB. cx and agnos cannot map, so there a
 # setting past the pool is refused: a pin fails its setter, a string keeps the
-# default. A block is never freed, since the program may hold a host it read.
+# default. A block is never freed, since the program may hold a host it read; a
+# value set again reuses the block that holds it.
 # Through 1.3.2 these were plain heap blocks: after a reset a host was whatever
 # the program had put there, and a bare TLS pin read as no pin, so the endpoint
 # was only checked against the system's CAs, with no error. CHANGELOG [1.3.3]
 const _YANTRA_KEEP_BYTES = 16384;
 var _yantra_keep_pool: i64[2048];
 var _yantra_keep_used = 0;
+const _YANTRA_KEEP_MAP = 65536;
+var _yantra_keep_more = 0;           # the mapping in use: its bytes used, then the blocks
 fn _yantra_keep(n): i64 {
     if (n < 1 || n > ALLOC_MAX) { return 0; }
     n = (n + 7) & (0 - 8);
-    if (n <= _YANTRA_KEEP_BYTES) {
-        var at = atomic_fetch_add(&_yantra_keep_used, n);
-        if (at + n <= _YANTRA_KEEP_BYTES) { return &_yantra_keep_pool + at; }
+    loop {
+        var at = atomic_load(&_yantra_keep_used);
+        if (at + n > _YANTRA_KEEP_BYTES) { break; }    # and a shorter one may still fit
+        if (atomic_cas(&_yantra_keep_used, at, at + n) == 1) { return &_yantra_keep_pool + at; }
     }
     #ifdef CYRIUS_TARGET_CX
     return 0;
@@ -123,7 +127,17 @@ fn _yantra_keep(n): i64 {
     #endif
     #ifndef CYRIUS_TARGET_CX
     #ifndef CYRIUS_TARGET_AGNOS
-    return mmap_anon(n);
+    if (n > _YANTRA_KEEP_MAP / 4) { return mmap_anon(n); }
+    var m = atomic_load_acquire(&_yantra_keep_more);
+    if (m != 0) {
+        var off = atomic_fetch_add(m, n);
+        if (off + n <= _YANTRA_KEEP_MAP) { return m + off; }
+    }
+    m = mmap_anon(_YANTRA_KEEP_MAP);
+    if (m == 0) { return 0; }
+    store64(m, 8 + n);
+    atomic_store_release(&_yantra_keep_more, m);
+    return m + 8;
     #endif
     #endif
 }

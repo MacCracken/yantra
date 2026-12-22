@@ -168,8 +168,9 @@ fn _yantra_pin_host_ok(s, n): i64 {
 }
 
 # Parse a descriptor (already verified). Returns a YantraPin, or 0 with
-# YANTRA_ERR_VERIFY set to why, an expiry that has passed included.
-fn _yantra_pin_parse(desc): i64 {
+# YANTRA_ERR_VERIFY set to why, an expiry that has passed included. `now`, the
+# pin it replaces (or 0), when that already says the same.
+fn _yantra_pin_parse(desc, now): i64 {
     var magic = "yantra-pin-v1";
     var n1 = _yantra_pin_line(desc);
     if (n1 != strlen(magic) || memeq(desc, magic, n1) != 1) {
@@ -214,6 +215,13 @@ fn _yantra_pin_parse(desc): i64 {
         return 0;
     }
     if (_yantra_before(not_after) == 0) { return 0; }
+    if (now != 0) {
+        var was: YantraPin = now;
+        if (was.port == port && was.not_after == not_after && strlen(was.host) == colon
+            && memeq(was.host, l2, colon) == 1 && streq(sandhi_tls_policy_pinned_hash(was.policy), hex) == 1) {
+            return now;
+        }
+    }
     var policy = _yantra_pin_keep(hex, 0);
     if (policy == 0) { return 0; }
     var host = _yantra_keep(colon + 1);
@@ -244,8 +252,9 @@ fn _yantra_before(not_after): i64 {
 }
 
 # Verify a signed descriptor (`alg` SIG_ALG_ED25519, or SIG_ALG_HYBRID with the
-# ML-DSA-65 pair) and parse it. Returns a YantraPin, or 0 with the error set.
-fn _yantra_pin_bound(desc, ed_sig, ed_pk, mldsa_sig, mldsa_pk, alg): i64 {
+# ML-DSA-65 pair) and parse it. Returns a YantraPin (`now`, the pin it replaces,
+# when that says the same), or 0 with the error set.
+fn _yantra_pin_bound(desc, ed_sig, ed_pk, mldsa_sig, mldsa_pk, alg, now): i64 {
     _yantra_clear_err();
     if (desc == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null pin descriptor"); return 0; }
     if (ed_sig == 0 || ed_pk == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null ed25519 sig/key"); return 0; }
@@ -255,5 +264,5 @@ fn _yantra_pin_bound(desc, ed_sig, ed_pk, mldsa_sig, mldsa_pk, alg): i64 {
     }
     var ok = sigil_verify_hybrid(desc, strlen(desc), ed_sig, ed_pk, mldsa_sig, mldsa_pk, alg);
     if (ok != 1) { _yantra_set_err(YANTRA_ERR_VERIFY, "sigil pin signature did not verify"); return 0; }
-    return _yantra_pin_parse(desc);
+    return _yantra_pin_parse(desc, now);
 }
