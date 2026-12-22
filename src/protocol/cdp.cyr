@@ -247,6 +247,20 @@ const _CDP_MAX_FRAMES = 1000;
 const _CDP_RECV_TIMEOUT_S = 30;
 const _CDP_ARENA_BYTES = 65536;
 
+# A handle for the open WebSocket `ws`, or 0.
+fn _cdp_handle_new(ws, target, port): i64 {
+    var arena = _yantra_arena_new(_CDP_ARENA_BYTES);
+    var cdp = alloc(sizeof(YantraCdp));
+    if (arena == 0 || cdp == 0) { return 0; }
+    store64(cdp, ws);
+    store64(cdp + 8, arena);
+    store64(cdp + 16, 0);
+    store64(cdp + 24, target);
+    store64(cdp + 32, 0);
+    store64(cdp + 40, port);
+    return cdp;
+}
+
 fn cdp_ws(cdp): i64 { return load64(cdp); }
 fn cdp_next_id(cdp): i64 {
     var id = load64(cdp + 16) + 1;
@@ -507,7 +521,7 @@ fn _cdp_truthy(ro): i64 {
 }
 
 # Evaluate `js` in the page. Returns its value node (json_v, valid until this
-# session's next command), or 0.
+# session's next command or its close), or 0.
 fn cdp_eval(cdp, js): i64 {
     if (js == 0) { return 0; }
     var a = _cdp_begin(cdp);
@@ -950,15 +964,8 @@ fn _cdp_attach(port, wsurl): i64 {
     if (ws == 0) { sock_close(fd); return 0; }
     if (ws_state(ws) != WS_OPEN) { sock_close(fd); return 0; }
 
-    var arena = arena_allocator_growable(_CDP_ARENA_BYTES);
-    var cdp = alloc(48);
-    if (arena == 0 || cdp == 0) { ws_close(ws); return 0; }
-    store64(cdp, ws);
-    store64(cdp + 8, arena);
-    store64(cdp + 16, 0);
-    store64(cdp + 24, 0);
-    store64(cdp + 32, 0);
-    store64(cdp + 40, port);
+    var cdp = _cdp_handle_new(ws, 0, port);
+    if (cdp == 0) { ws_close(ws); return 0; }
 
     # Enable the Page domain: its javascriptDialogOpening event is how a JS
     # dialog gets answered (_cdp_on_dialog). A session that cannot answer this
@@ -971,7 +978,8 @@ fn _cdp_attach(port, wsurl): i64 {
 }
 
 # Close the session's page target (if it opened one) and its WebSocket, which
-# closes its socket. Once only: a second close is a no-op. Safe on 0.
+# closes its socket, and give its arena back. Once only: a second close is a
+# no-op. Safe on 0.
 # `ws_close` closes the socket; through 1.0.8 this closed it a second time, and
 # in a threaded consumer that number could already belong to an fd another thread
 # had just opened. CHANGELOG [1.0.9] Through 1.2.0 a second yantra_close did the
@@ -983,6 +991,7 @@ fn cdp_close(cdp): i64 {
     var target = load64(cdp + 24);
     if (target != 0) { _cdp_close_target(load64(cdp + 40), target); }
     ws_close(cdp_ws(cdp));
+    _yantra_arena_end(load64(cdp + 8));
     return 0;
 }
 

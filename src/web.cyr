@@ -461,8 +461,16 @@ fn _web_wd_open(port, caps): i64 {
 
 # Open a browser session. Returns a session handle or 0 on failure (see
 # yantra_last_error). Retries a driver that is not listening yet; registers the
-# session for auto-teardown.
+# session for auto-teardown. A session outlives the alloc_push scope it is opened
+# in: through 1.3.2 it was the scope's memory, so after the scope's reset a
+# session left open was torn down through whatever stood there. CHANGELOG [1.3.3]
 fn yantra_web_open(browser): i64 {
+    var sc = _yantra_scope_leave();
+    var s = _web_open(browser);
+    _yantra_scope_back(sc);
+    return s;
+}
+fn _web_open(browser): i64 {
     _yantra_clear_err();
     if (browser == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null browser"); return 0; }
     _yantra_span_enter("yantra.web_open");

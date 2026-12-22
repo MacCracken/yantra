@@ -33,6 +33,9 @@ include "src/web.cyr"
 include "src/mobile.cyr"
 
 const PLANT = 1048576;
+# A step arena's one chunk: it holds everything a case allocates in the scope, so
+# after a reset the plant covers what the scope served first.
+const STEP = 8388608;
 
 # 1 MiB of 0x55 where the heap restarts (after a reset, the memory the last
 # epoch used), or from `a`.
@@ -75,7 +78,7 @@ fn js_is_whole(when): i64 {
 }
 
 fn case_page_js(): i64 {
-    var step = arena_allocator_growable(65536);
+    var step = arena_allocator_growable(STEP);
     alloc_push(step);
     js_is_whole("page JS, first used inside a scope");
     alloc_pop();
@@ -90,9 +93,81 @@ fn case_page_js(): i64 {
     return 0;
 }
 
+# ── the session arena ────────────
+# Each session runs its commands in an arena of its own, which the consumer
+# never sees. It takes a new chunk when a command needs one. Through 1.3.2 that
+# chunk came from the alloc_push scope open at the time, so a session opened
+# outside the scope kept a piece of it, and wrote there after its reset.
+
+# 1 MB from the session's arena, filled: more than its first chunk holds.
+fn take_big(session_arena): i64 {
+    reset_via(session_arena);
+    var p = alloc_via(session_arena, 1000000);
+    if (p == 0) { return 0; }
+    memset(p, 0x66, 1000000);
+    return 1;
+}
+
+fn case_session_arena_grows_in_a_scope(): i64 {
+    test_group("a session arena that grows inside a scope");
+    var wd = wd_handle_new("http://127.0.0.1:1", "s");
+    var a = load64(wd + 24);
+    var step = arena_allocator_growable(STEP);
+    alloc_push(step);
+    assert_eq(take_big(a), 1, "a big command inside the scope");
+    assert_eq(alloc_scope_used(), 0, "the scope served none of it");
+    alloc_pop();
+    reset_via(step);
+    var p = plant_in(step);
+    assert_eq(take_big(a), 1, "a big command after the scope was dropped");
+    assert_eq(words_changed(p), 0, "it wrote no word of the program's memory");
+
+    # The same through realloc_via, which sandhi's and bayan's buffers grow by.
+    var wd2 = wd_handle_new("http://127.0.0.1:1", "s");
+    var b = load64(wd2 + 24);
+    var step2 = arena_allocator_growable(STEP);
+    alloc_push(step2);
+    var q = alloc_via(b, 64);
+    q = realloc_via(b, q, 64, 1000000);
+    assert(q != 0, "a buffer grown inside the scope");
+    alloc_pop();
+    reset_via(step2);
+    var p2 = plant_in(step2);
+    assert_eq(take_big(b), 1, "a big command after the scope was dropped");
+    assert_eq(words_changed(p2), 0, "it wrote no word of the program's memory");
+    return 0;
+}
+
+# A closed session gives its arena's memory to the next one. Through 1.3.2 each
+# open and close left the whole arena behind: 100 KB over CDP, 365 KB over
+# WebDriver.
+fn case_close_returns_the_arena(): i64 {
+    test_group("a closed session returns its arena");
+    cdp_end(cdp_handle());
+    var b0 = alloc_used();
+    for (var i = 0; i < 20; i = i + 1) { cdp_end(cdp_handle()); }
+    assert(alloc_used() - b0 < 20 * 1024, "20 CDP sessions leave under 1 KB each");
+    # A handle after its close refuses, and reaches no other session's memory.
+    var cdp = cdp_handle();
+    cdp_end(cdp);
+    assert_eq(_cdp_js_check(_cdp_begin(cdp), "#a", 1), 0, "a closed session's arena serves nothing");
+    assert_eq(cdp_eval_str(cdp, "1"), 0, "a verb on a closed session fails");
+    return 0;
+}
+
+# A CDP handle with its arena, on a socket that was never connected.
+fn cdp_handle(): i64 {
+    var t, fd = tcp_socket();
+    var cdp = _cdp_handle_new(ws_new(fd), 0, 0);
+    return cdp;
+}
+fn cdp_end(cdp): i64 { cdp_close(cdp); return 0; }
+
 fn main() {
     alloc_init();
     case_page_js();
+    case_session_arena_grows_in_a_scope();
+    case_close_returns_the_arena();
     return assert_summary();
 }
 

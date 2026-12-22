@@ -232,8 +232,15 @@ fn _mobile_open_budget(ios): i64 {
 # Appium endpoint (host, port, TLS pin). Returns a session handle or 0 on
 # failure: NULL for a missing argument (1.2.1: a null platform crashed, a null
 # app id was sent as ""), BROWSER for an unknown platform, CONNECT when Appium
-# could not be reached, SESSION when it answered without a session.
+# could not be reached, SESSION when it answered without a session. The session
+# outlives an alloc_push scope it is opened in, as yantra_web_open's does.
 fn yantra_mobile_open(platform, app_id): i64 {
+    var sc = _yantra_scope_leave();
+    var s = _mobile_open(platform, app_id);
+    _yantra_scope_back(sc);
+    return s;
+}
+fn _mobile_open(platform, app_id): i64 {
     _yantra_clear_err();
     if (platform == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null platform"); return 0; }
     if (app_id == 0) { _yantra_set_err(YANTRA_ERR_NULL, "null app id"); return 0; }

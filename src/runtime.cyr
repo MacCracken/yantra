@@ -90,6 +90,63 @@ fn _yantra_span_exit(): i64 {
     return 0;
 }
 
+# ── memory that outlives a step ────────────
+# A program may route alloc() to an arena of its own (alloc_push) and reset it
+# between steps. What a verb hands back belongs there. What a session keeps must
+# not: the program cannot know it is there, and its reset would hand the same
+# memory to the program's next allocations. CHANGELOG [1.3.3]
+
+# Leave the program's scope: until _yantra_scope_back(<the answer>), alloc() is
+# the global heap. 0 when no scope routes, and then there is nothing to put back.
+# The scope is set aside, not covered by an alloc_push(default_alloc()): under any
+# push an arena's chunks are not marked as the global heap's, and arena_free would
+# not hand them on (_yantra_arena_end).
+fn _yantra_scope_leave(): i64 {
+    if (_alloc_routes() == 0) { return 0; }
+    var s = _alloc_scope;
+    _alloc_scope = 0;
+    return s;
+}
+fn _yantra_scope_back(s): i64 {
+    if (s != 0) { _alloc_scope = s; }
+    return 0;
+}
+
+# A session's arena: a growable arena whose every chunk is the global heap's,
+# whatever scope is open when a command needs one. Through 1.3.2 a chunk taken
+# inside a scope was the scope's: after its reset the session still wrote there,
+# over the program's memory.
+fn _yantra_arena_alloc(state, size): i64 {
+    var sc = _yantra_scope_leave();
+    var p = arena_alloc(state, size);
+    _yantra_scope_back(sc);
+    return p;
+}
+fn _yantra_arena_realloc(state, old_ptr, old_size, new_size): i64 {
+    var p = _yantra_arena_alloc(state, new_size);
+    if (p == 0) { return 0; }
+    _alloc_copy_min(p, old_ptr, old_size, new_size);
+    return p;
+}
+fn _yantra_arena_new(initial): i64 {
+    var sc = _yantra_scope_leave();
+    var ar = arena_new_growable(initial);
+    var a = 0;
+    if (ar != 0) {
+        a = allocator_new(&_yantra_arena_alloc, &_yantra_arena_realloc, &_alloc_free_noop, &arena_reset, ar);
+    }
+    _yantra_scope_back(sc);
+    return a;
+}
+
+# End a session's arena: its chunks go to the next session's, and an allocation
+# from it is refused from here on. Through 1.3.2 a closed session kept them:
+# ~100 KB over CDP and ~365 KB over WebDriver for each open and close.
+fn _yantra_arena_end(a): i64 {
+    if (a != 0) { arena_free(allocator_state(a)); }
+    return 0;
+}
+
 # ── session registry (auto-teardown) ────────────
 # yantra has no atexit hook to lean on, so leaked browsers/emulators are closed
 # by tearing down every registered session at exit. Consumers use

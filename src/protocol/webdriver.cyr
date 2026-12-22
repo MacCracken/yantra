@@ -65,7 +65,7 @@ fn wd_policy(wd): i64 { return load64(wd + 32); }
 fn wd_handle_new(base, sid): i64 {
     var wd = alloc(48);
     if (wd == 0) { return 0; }
-    var arena = arena_allocator_growable(_WD_ARENA_BYTES);
+    var arena = _yantra_arena_new(_WD_ARENA_BYTES);
     if (arena == 0) { return 0; }
     store64(wd, base);
     store64(wd + 8, sid);
@@ -434,6 +434,7 @@ fn wd_close(wd): i64 {
     if (load64(wd + 40) != 0) { return 0; }
     store64(wd + 40, 1);
     sandhi_wd_delete_session(wd_base(wd), wd_session_id(wd));
+    _yantra_arena_end(load64(wd + 24));
     return 0;
 }
 

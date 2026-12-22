@@ -1,0 +1,154 @@
+# tests/wd_fake_driver.tcyr — the life of a WebDriver session against a fake
+# driver, offline (no browser needed). Linux and macOS: the driver is a forked
+# child of the test, which answers every request with a W3C reply and reports
+# each request line to the test through a pipe.
+
+include "lib/net.cyr"
+include "lib/mmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/dynlib.cyr"
+include "lib/fdlopen.cyr"
+include "lib/bayan.cyr"
+include "lib/hashmap.cyr"
+include "lib/tls.cyr"
+include "lib/ws.cyr"
+include "lib/sakshi.cyr"
+include "lib/sandhi.cyr"
+include "src/main.cyr"
+include "src/runtime.cyr"
+include "src/security.cyr"
+include "src/protocol/cdp.cyr"
+include "src/protocol/webdriver.cyr"
+include "src/web.cyr"
+include "src/mobile.cyr"
+
+# Listen on 127.0.0.1:0: the fd, with the port through `port_out`, or -1.
+fn listen_any(port_out): i64 {
+    var lt, lfd = tcp_socket();
+    if (is_err_result(lt) == 1) { return 0 - 1; }
+    var bt, bv = sock_bind(lfd, INADDR_LOOPBACK(), 0);
+    if (is_err_result(bt) == 1) { return 0 - 1; }
+    var qt, qv = sock_listen(lfd, 8);
+    if (is_err_result(qt) == 1) { return 0 - 1; }
+    var sa[16];
+    var sl[8];
+    store32(&sl, 16);
+    if (sys_getsockname(lfd, &sa, &sl) != 0) { return 0 - 1; }
+    store64(port_out, ((load8(&sa + 2) & 255) << 8) | (load8(&sa + 3) & 255));
+    return lfd;
+}
+
+# Read one request from `cfd` into buf (its headers and Content-Length body);
+# the length of its first line.
+fn read_request(cfd, buf, cap): i64 {
+    var got = 0;
+    var want = 0 - 1;
+    loop {
+        if (want >= 0 && got >= want) { break; }
+        var t, n = sock_recv(cfd, buf + got, cap - got);
+        if (is_err_result(t) == 1 || n <= 0) { break; }
+        got = got + n;
+        var he = _cdp_http_body_at(buf, got);
+        if (he > 0) {
+            var cl = _cdp_http_clen(buf, he);
+            want = if (cl > 0) { he + cl } else { he };
+        }
+    }
+    var line = 0;
+    while (line < got && load8(buf + line) != 13) { line = line + 1; }
+    return line;
+}
+
+# The driver: "S1" to a new session, null to anything else. Never returns; it
+# ends when the test stops it, or after 30 s with no request.
+fn driver(lfd, log): i64 {
+    var buf = alloc(65536);
+    sock_set_recv_timeout(lfd, 30, 0);
+    loop {
+        var t, cfd = sock_accept(lfd);
+        if (is_err_result(t) == 1) { sys_exit_group(1); }
+        var n = read_request(cfd, buf, 65536);
+        store8(buf + n, 10);
+        sys_write(log, buf, n + 1);
+        var body = "{\"value\":null}";
+        if (memeq(buf, "POST /session ", 14) == 1) { body = "{\"value\":{\"sessionId\":\"S1\",\"capabilities\":{}}}"; }
+        var out = alloc(256);
+        var o = _cdp_b_cstr(out, 0, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ");
+        o = _cdp_b_int(out, o, strlen(body));
+        o = _cdp_b_cstr(out, o, "\r\n\r\n");
+        o = _cdp_b_cstr(out, o, body);
+        sock_send_all(cfd, out, o);
+        sock_close(cfd);
+    }
+    return 0;
+}
+
+# Everything the driver reported, as a cstr, once it has been stopped.
+fn driver_log(pid, rfd): i64 {
+    sys_kill(pid, 9);
+    var st[8];
+    sys_waitpid(pid, &st, 0);
+    var buf = alloc(8192);
+    var got = 0;
+    loop {
+        var n = sys_read(rfd, buf + got, 8191 - got);
+        if (n <= 0) { break; }
+        got = got + n;
+    }
+    store8(buf + got, 0);
+    sys_close(rfd);
+    return buf;
+}
+
+# Start a driver; its pid. The port and the pipe to read go through the slots.
+fn driver_start(port_out, rfd_out): i64 {
+    var lfd = listen_any(port_out);
+    assert(lfd >= 0, "the fake driver listens");
+    var pf[8];
+    assert_eq(sys_pipe(&pf), 0, "a pipe for its report");
+    var pid = sys_fork();
+    if (pid == 0) { sys_close(load32(&pf)); driver(lfd, load32(&pf + 4)); }
+    sys_close(load32(&pf + 4));
+    sock_close(lfd);
+    store64(rfd_out, load32(&pf));
+    return pid;
+}
+
+# A session opened inside an alloc_push scope and left open is still torn down
+# after the scope was dropped. Through 1.3.2 its handle was the scope's memory,
+# so the teardown went to an address the program had written there (or crashed)
+# and the browser stayed open.
+fn case_session_outlives_its_scope(): i64 {
+    test_group("a session opened inside a scope");
+    var port[8];
+    var rfd[8];
+    var pid = driver_start(&port, &rfd);
+    yantra_web_set_wd_port(load64(&port));
+    var step = arena_allocator_growable(4194304);    # one chunk, so the plant covers what the open took
+    alloc_push(step);
+    var s = yantra_web_open("chrome");
+    alloc_pop();
+    assert(s != 0, "opens");
+    reset_via(step);
+    var p = alloc_via(step, 1048576);
+    memset(p, 0x55, 1048576);
+    assert_eq(yantra_open_session_count(), 1, "is registered");
+    assert_streq(wd_session_id(yantra_session_backend(s)), "S1", "keeps its session id when the scope is dropped");
+    assert_eq(yantra_navigate(s, "http://x/"), 1, "still drives the browser");
+    yantra_teardown_all();
+    var log = driver_log(pid, load64(&rfd));
+    assert(strstr(log, "POST /session/S1/url ") >= 0, "the driver saw the navigation");
+    assert(strstr(log, "DELETE /session/S1 ") >= 0, "the driver saw the teardown");
+    assert_eq(yantra_open_session_count(), 0, "nothing is left registered");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    yantra_set_open_retry(1, 0);
+    case_session_outlives_its_scope();
+    return assert_summary();
+}
+
+var exit_code = main();
+syscall(60, exit_code);

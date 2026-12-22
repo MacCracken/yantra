@@ -4,9 +4,9 @@
 # ⛔ WHY. `cdp_close` called `ws_close`, which closes the WebSocket's socket, and then
 # `sock_close(cdp_fd(cdp))` on the same fd. In a threaded consumer another thread can be handed
 # that fd number between the two closes, and the second close then closes ITS fd. The test plays
-# that thread: the session's WebSocket holds a socket, and the fd the second close would reach is
-# a pipe the test still owns. Mutation: restoring the `sock_close(cdp_fd(cdp))` closes the pipe,
-# and the write row fails. CHANGELOG [1.0.9]
+# that thread. Through 1.3.2 it put the other thread's fd in the handle's word at +8, which held the
+# socket's number in 1.0.8; since 1.2.1 that word is the session's arena, so the handle here is the one
+# the module builds, and the pipe is simply an fd the close must leave alone. CHANGELOG [1.0.9]
 include "lib/net.cyr"
 include "lib/mmap.cyr"
 include "lib/fnptr.cyr"
@@ -37,12 +37,7 @@ fn main() {
     var rfd = load32(&pf);
     var wfd = load32(&pf + 4);
 
-    var cdp = alloc(40);
-    store64(cdp, ws_new(sfd));
-    store64(cdp + 8, wfd);                      # the number the second close would reach
-    store64(cdp + 16, 0);
-    store64(cdp + 24, 0);
-    store64(cdp + 32, 0);
+    var cdp = _cdp_handle_new(ws_new(sfd), 0, 0);
     cdp_close(cdp);
 
     assert_eq(sys_write(wfd, "x", 1), 1, "the other fd is untouched (the second close used to close it)");
