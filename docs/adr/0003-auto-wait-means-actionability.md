@@ -176,3 +176,19 @@ where it was. A page that listens for `mousedown`, or checks `isTrusted`, did no
   Hover state persists, and a `:hover` menu the click opened can cover the next click's target.
   Moving the pointer away after every click was weighed and not taken: it costs a round trip
   per click, any parking spot can hover something else, and a page may rely on the hover.
+
+## Amendment — 1.3.3
+
+**Receives events is judged piece by piece when the centre is not hit.** An inline element that
+is broken over two lines, such as a link at a line end, has a bounding box whose centre can lie
+on neither piece. It was refused as "covered by another element" on every web backend, though a
+user clicks it without trouble. Now:
+
+- the centre of the bounding box is still tried first, so an element that passed before is
+  clicked where it was;
+- when that is not hit, the centre of each client rect (`getClientRects()`) is tried, and over
+  CDP the click goes to the first one that is hit;
+- an element covered on every piece is still "covered by another element".
+
+Over WebDriver the driver picks the point, the centre of the first piece (W3C Element Click). If
+only that piece is covered, the click fails as an ACTION error.

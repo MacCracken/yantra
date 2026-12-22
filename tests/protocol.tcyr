@@ -276,6 +276,8 @@ fn case_cdp_real_click(): i64 {
     assert(strstr(js, "e=document.querySelector(\"#b\");") >= 0, "the click point looks the element up");
     assert(strstr(js, "document.elementFromPoint(x,y)") >= 0, "the click point checks what is hit there");
     assert(strstr(js, "return[Math.round(x*100),Math.round(y*100)];") >= 0, "the click point is two integers");
+    assert(strstr(js, "of e.getClientRects()") >= 0, "the click point tries each piece of a wrapped element");
+    assert(strstr(_yantra_js_check_fn(), "of e.getClientRects()") >= 0, "and so does the page check");
     return 0;
 }
 

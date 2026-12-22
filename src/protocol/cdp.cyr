@@ -1050,17 +1050,21 @@ fn _cdp_js_click(a, sel): i64 {
 }
 
 # The point a real click at `sel` goes to, as [x*100, y*100] (integers), or
-# null when the element is gone or something else is hit at its centre. The
-# same viewport and hit rules as the page check's receives-events.
+# null when the element is gone or something else is hit at its centre and at
+# the centre of each of its pieces. The same viewport and hit rules as the page
+# check's receives-events.
 fn _cdp_js_point_body(): i64 {
     return "if(!e||!e.isConnected||e.nodeType!==1)return null;" +
         "var r=e.getBoundingClientRect(),de=document.documentElement;" +
         "var vw=Math.min(innerWidth,de.clientWidth),vh=Math.min(innerHeight,de.clientHeight);" +
         "var x=r.x+r.width/2,y=r.y+r.height/2;" +
+        "function at(){var h=document.elementFromPoint(x,y),l=h&&h.closest?h.closest(\"label\"):null;" +
+        "return h&&(h==e||e.contains(h)||(l&&l.control==e));}" +
         "if(x<0||y<0||x>=vw||y>=vh){e.scrollIntoView({block:\"center\",inline:\"center\"});" +
         "r=e.getBoundingClientRect();x=r.x+r.width/2;y=r.y+r.height/2;}" +
-        "var h=document.elementFromPoint(x,y),l=h&&h.closest?h.closest(\"label\"):null;" +
-        "if(!(h&&(h==e||e.contains(h)||(l&&l.control==e))))return null;" +
+        "var ok=at();if(!ok)for(var q of e.getClientRects()){if(!(q.width>0&&q.height>0))continue;" +
+        "x=q.x+q.width/2;y=q.y+q.height/2;if(at()){ok=1;break;}}" +
+        "if(!ok)return null;" +
         "return[Math.round(x*100),Math.round(y*100)];";
 }
 fn _cdp_js_click_point(a, sel): i64 { return _cdp_js_el(a, sel, _cdp_js_point_body(), 0, ""); }
@@ -1116,6 +1120,10 @@ fn _cdp_js_attr(a, sel, name): i64 { return _cdp_js_el(a, sel, "return e?e.getAt
 # scrolled into view nor hit). The viewport is the smaller of innerWidth/Height
 # and the root's clientWidth/Height: in quirks mode (no doctype) the root's
 # client size is the whole document's.
+# 1.3.3: when the centre is not hit, the centre of each piece (client rect) is
+# tried: an inline element broken over two lines has a box whose centre is on
+# neither piece, so a wrapped link was "covered by another element" on every web
+# backend. CHANGELOG [1.3.3]
 fn _yantra_js_check_fn(): i64 {
     return "function(e,m){if(!e||!e.isConnected)return 0;if(e.nodeType!==1)return 8;" +
         "if(m==0||m==5)return 1;" +
@@ -1123,6 +1131,8 @@ fn _yantra_js_check_fn(): i64 {
         "var v=s.visibility==\"visible\"&&r.width>0&&r.height>0,d=e.matches(\":disabled\");" +
         "if(m==3)return v?1:2;if(m==4)return d?3:1;if(!v)return 2;if(d)return 3;" +
         "if(m==2)return e.readOnly?4:1;" +
+        "function at(x,y){var h=document.elementFromPoint(x,y),l=h&&h.closest?h.closest(\"label\"):null;" +
+        "return h&&(h==e||e.contains(h)||(l&&l.control==e));}" +
         "return new Promise(function(res){" +
         "function f(cb){var k=0;function g(){if(!k){k=1;cb();}}" +
         "requestAnimationFrame(g);setTimeout(g,50);}" +
@@ -1133,8 +1143,8 @@ fn _yantra_js_check_fn(): i64 {
         "if(x<0||y<0||x>=vw||y>=vh){" +
         "e.scrollIntoView({block:\"center\",inline:\"center\"});" +
         "b=e.getBoundingClientRect();x=b.x+b.width/2;y=b.y+b.height/2;}" +
-        "var h=document.elementFromPoint(x,y),l=h&&h.closest?h.closest(\"label\"):null;" +
-        "res(h&&(h==e||e.contains(h)||(l&&l.control==e))?1:6);});});});}";
+        "if(at(x,y))return res(1);for(var q of e.getClientRects())" +
+        "if(q.width>0&&q.height>0&&at(q.x+q.width/2,q.y+q.height/2))return res(1);res(6);});});});}";
 }
 
 # (function(){var e;try{e=<find sel>}catch(x){return 8}return(<check fn>)(e,<mode>)})()
