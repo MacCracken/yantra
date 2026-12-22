@@ -369,8 +369,10 @@ fn wd_last_fail_msg(what): i64 {
 # (Appium installing UiAutomator2 / building WebDriverAgent — see mobile.cyr),
 # so the budget is the caller's.
 # 1.2.1: the POST carries the endpoint's TLS pin (it went out with default trust,
-# so a CA-issued MITM cert passed, and a self-signed pinned endpoint could not be
-# reached), and the session id is decoded by bayan. CHANGELOG [1.2.1]
+# so a CA-issued MITM cert passed), and the session id is decoded by bayan.
+# CHANGELOG [1.2.1] sandhi checks the pin as well as the chain and the host name,
+# not in their place, so a self-signed endpoint is refused with or without its
+# pin (ADR 0005, 1.3.3 amendment).
 fn wd_connect_timeout(port, caps_json, total_ms): i64 {
     _wd_dbg_stage = 0;
     _wd_dbg_errkind = 0;

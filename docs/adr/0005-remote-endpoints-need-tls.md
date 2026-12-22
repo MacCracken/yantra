@@ -83,3 +83,12 @@ From 1.3.0:
 - **HTTPS with system trust as the only remote option.** Rejected: pins still
   matter for self-signed internal grids and for consumers who do not trust the
   system's CA set.
+
+## Amendment — 1.3.3
+
+**A pin does not make a self-signed endpoint reachable.** The last alternative above says pins
+matter for self-signed internal grids. That was wrong. sandhi checks the pin in addition to the
+certificate chain and the host name, so a self-signed grid is refused with the right pin as well
+as with none (`SANDHI_ERR_TLS`, `YANTRA_ERR_CONNECT`). It has always failed closed; only this text
+was wrong. An internal grid needs a certificate from a CA the machine trusts, and the pin then
+narrows that trust to one key.

@@ -249,7 +249,10 @@ yantra_web_open("chrome");   # drives https://grid.example.com:9515, pinned
 An open to any other host or port, or after `not_after`, fails with
 `YANTRA_ERR_VERIFY`. The older `yantra_web_set_tls_pin_ed25519(spki_hex, …)`
 signs the bare hash and binds to no endpoint, so it is valid wherever you point
-the session. Each has a hybrid (Ed25519 + ML-DSA-65, post-quantum) variant
+the session. A pin narrows the usual check and does not replace it: the
+certificate must also chain to a CA this machine trusts and carry the host's
+name, so a self-signed endpoint is refused even with its pin. Each verb has a
+hybrid (Ed25519 + ML-DSA-65, post-quantum) variant
 (`…_hybrid`), and every verb here has a `yantra_mobile_…` twin. All of this
 applies to the WebDriver/Appium path; `chromium`/CDP is localhost-only.
 
