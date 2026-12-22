@@ -248,13 +248,16 @@ fn main() {
     assert_eq(yantra_web_set_tls_pin_ed25519(spki, sig, pk), 1, "web set_tls_pin verifies + enables");
     assert_eq(yantra_mobile_set_tls_pin_ed25519(spki, sig, pk), 1, "mobile set_tls_pin verifies + enables");
 
-    # The application mechanism: sandhi's endpoint-keyed default-policy registry
-    # (sandhi 1.6.3) stores and returns the verified policy by base URL.
-    var pol2 = yantra_tls_pin_verify_ed25519(spki, sig, pk);
-    assert(pol2 != 0, "re-verify pin -> policy");
-    sandhi_rpc_set_default_tls_policy("https://grid.example.com:4444", pol2);
-    assert_eq(sandhi_rpc_get_default_tls_policy("https://grid.example.com:4444"), pol2,
-      "sandhi registry stores + returns the policy by base URL");
+    # The application mechanism: a session keeps the policy its endpoint was
+    # opened with, and every call puts it on the request's options (through 1.3.2
+    # the DELETE took it from a table in sandhi instead).
+    _wd_set_endpoint("grid.example.com", 1, _yantra_web_pin_policy);
+    var wd = wd_handle_new("https://grid.example.com:4444", "s");
+    _wd_set_endpoint("127.0.0.1", 0, 0);
+    assert(_yantra_web_pin_policy != 0, "set_tls_pin stashed a policy");
+    assert_eq(wd_policy(wd), _yantra_web_pin_policy, "a session keeps the policy it was opened with");
+    var opts = _wd_opts(default_alloc(), wd_policy(wd), 1000, 1000);
+    assert_eq(sandhi_http_options_get_tls_policy(opts), _yantra_web_pin_policy, "and its requests carry it");
 
     # 1.2.1: a pin that is not a SHA-256 hex digest is refused at set time, signed
     # or not (it was accepted, and every connection then failed to match it).

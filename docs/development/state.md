@@ -442,8 +442,8 @@ WebDriver), M3 (Android Appium), M4 (iOS XCUITest).
   Since 1.3.0 also the endpoint-bound pins (`_yantra_pin_bound`, a signed
   `yantra-pin-v1` descriptor naming host, port and expiry; ADR 0005).
   Wrapped by the web/mobile `set_tls_pin_*` verbs (0.8.2), which switch the
-  endpoint to HTTPS and register the pin via `sandhi_rpc_set_default_tls_policy`
-  on the connect path. **Live (M8); tested in `tests/m8.tcyr`.**
+  endpoint to HTTPS; a session keeps the policy it was opened with and puts it on
+  every request, its DELETE included (1.3.3). **Live (M8); tested in `tests/m8.tcyr`.**
 - `src/protocol/cdp.cyr` — Chrome DevTools Protocol over `ws.cyr`.
   **Live (M1).** It holds:
   - discovery (HTTP/1.1; a page target per session);
@@ -687,9 +687,9 @@ Declared in `cyrius.cyml`:
 - **sigil** 3.13.15 — hybrid (Ed25519 + ML-DSA-65) signature verification;
   **now included** (M8) by `src/security.cyr` for sigil-verified cert pins
   (requires `thread` + `thread_local` before it, both in `[deps] stdlib`)
-- **sandhi** 1.13.7 — HTTP/1.1+2 + WebDriver/Appium RPC layer; carries the
-  endpoint-keyed default TLS-policy registry (`sandhi_rpc_set_default_tls_policy`,
-  added in 1.6.3) the M8 F-2 cert-pin path needs (bundled in snapshot)
+- **sandhi** 1.14.10 — the HTTP/1.1+2 client under the WebDriver / Appium backend,
+  with a request's options (time limits, reply cap, TLS policy) on GET, POST and
+  DELETE (1.14.8 or later) (bundled in snapshot)
 - **bayan** 1.11.1 — data-codec bundle (base64 + json + csv/u128/bigint/toml/
   cyml); subsumes the former `base64.cyr` + `json.cyr` (bundled in snapshot)
 

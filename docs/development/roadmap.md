@@ -95,18 +95,12 @@ All four items landed in 1.2.0 and are struck (git history keeps the text):
 - `YANTRA_ERR_*` is an enum, and the kind / flag / transport tags are `const`;
 - the `Transport` trait ([ADR 0004](../adr/0004-transport-trait.md)).
 
-## Repair after cyrius fixes (filed 2026-12-06, during 1.2.0)
+## Repair after cyrius fixes — done in 1.3.3
 
-Workarounds that 1.2.0 carries for cyrius 6.7.18 gaps. Undo each one in the release that
-moves the pin to the cyrius version that fixes it, and strike the item here.
+The four workarounds 1.2.0 and 1.2.1 carried are undone and struck (git history keeps the text;
+CHANGELOG [1.3.3]): each `impl Transport` is beside its protocol, `_yantra_t` returns the dyn
+field, a CDP command has a deadline of its own, and the session DELETE has a time limit.
 
-- **sandhi RPC options (1.2.1).** sandhi's `sandhi_wd_*` / `sandhi_rpc_call` take no request
-  options, so webdriver.cyr builds its W3C requests on `sandhi_http_*_opts_a` itself. The
-  session DELETE still has no time limit (sandhi has no DELETE with options) and no
-  connection is reused. Once sandhi takes options on its RPC calls (or an endpoint-keyed
-  default):
-  - route `wd_close` through them, with a budget;
-  - consider going back to the `sandhi_wd_*` verbs;
-  - register a pool (audit A74).
-
-  cyrius `docs/development/issues/2026-12-06-sandhi-rpc-calls-take-no-options.md`.
+One idea is left from the last of them, unmeasured: **a connection pool for WebDriver calls**
+(audit A74), so a verb's round trips reuse one connection. sandhi has the pool (1.14.8), but never
+pools a request that carries a TLS policy, so it would serve local drivers and unpinned grids only.

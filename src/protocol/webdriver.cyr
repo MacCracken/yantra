@@ -44,6 +44,9 @@ const _WD_CONNECT_MS = 15000;
 const _WD_CALL_MS    = 60000;
 const _WD_LOAD_MS    = 330000;
 const _WD_OPEN_MS    = 120000;
+# Ending a session: Appium stops the app and its helper first. Private, and a
+# var only so tests/wd_fake_driver.tcyr can shorten it.
+var _wd_close_ms = _WD_CALL_MS;
 const _WD_SMALL_BYTES = 262144;
 const _WD_BIG_BYTES   = 16777216;
 const _WD_ARENA_BYTES = 327680;
@@ -114,18 +117,6 @@ fn _wd_base_url(port): i64 {
     o = _cdp_b_int(buf, o, port);
     store8(buf + o, 0);
     return buf;
-}
-
-# Register the verified pin policy (if any) for this base URL in sandhi's
-# endpoint-keyed registry (sandhi 1.6.3), which the session's DELETE goes
-# through. Every other call carries the policy on its own options. 1 when there
-# is no pin or it registered; 0 when the registry refused it (it holds 16
-# endpoints). 1.2.1: a refusal was ignored, so that endpoint's calls went out
-# unpinned; the open now fails instead. CHANGELOG [1.2.1]
-fn _wd_apply_pin(base): i64 {
-    if (_wd_pin_policy == 0) { return 1; }
-    if (sandhi_rpc_set_default_tls_policy(base, _wd_pin_policy) != SANDHI_OK) { return 0; }
-    return 1;
 }
 
 # ── requests ────────────
@@ -291,8 +282,8 @@ fn _wd_elem_id(a, hr): i64 {
 # failure is explainable: a transport/timeout (stage 1/2) reads very differently
 # from a bad HTTP status (3) or a body/parse miss (4/5). stage: 0=ok, 1=no
 # response or a bad endpoint, 2=sandhi err_kind, 3=status out of 2xx, 4=body
-# null, 5=no sessionId in body, 6=the TLS pin could not be registered, 7=no
-# usable endpoint (a port outside 1..65535, no host).
+# null, 5=no sessionId in body, 7=no usable endpoint (a port outside 1..65535,
+# no host). (6 was a TLS pin sandhi's table had no room for, through 1.3.2.)
 var _wd_dbg_stage = 0;
 var _wd_dbg_errkind = 0;
 var _wd_dbg_status = 0;
@@ -316,11 +307,9 @@ fn wd_last_fail_retryable(): i64 {
 
 # The YANTRA_ERR_* code for the last failed open: CONNECT when the driver could
 # not be reached (nothing listening, no such host, a TLS failure, no usable
-# endpoint), VERIFY when the pin could not be registered, SESSION when the
-# driver answered without a session (it refused the capabilities) or did not
-# answer in time.
+# endpoint), SESSION when the driver answered without a session (it refused the
+# capabilities) or did not answer in time.
 fn wd_last_fail_code(): i64 {
-    if (_wd_dbg_stage == 6) { return YANTRA_ERR_VERIFY; }
     if (_wd_dbg_stage == 7) { return YANTRA_ERR_CONNECT; }
     if (wd_last_fail_retryable() == 1) { return YANTRA_ERR_CONNECT; }
     if (_wd_dbg_stage == 2 && _wd_dbg_errkind == SANDHI_ERR_TLS) { return YANTRA_ERR_CONNECT; }
@@ -389,7 +378,6 @@ fn wd_connect_timeout(port, caps_json, total_ms): i64 {
     _wd_dbg_msg = 0;
     var base = _wd_base_url(port);
     if (base == 0 || caps_json == 0) { _wd_dbg_stage = 7; return 0; }
-    if (_wd_apply_pin(base) == 0) { _wd_dbg_stage = 6; return 0; }
     var url = alloc(strlen(base) + 16);
     if (url == 0) { _wd_dbg_stage = 1; return 0; }
     var o = _cdp_b_cstr(url, 0, base);
@@ -426,15 +414,21 @@ fn wd_connect(port, caps_json): i64 {
     return wd_connect_timeout(port, caps_json, _WD_OPEN_MS);
 }
 
-# Delete the session (closes the browser). Once only; safe on 0. Through
-# sandhi's RPC path, which applies the pin registered for the endpoint, and has
-# no time limit (sandhi has no DELETE with options).
+# Delete the session (closes the browser) and give its arena back. Once only;
+# safe on 0. The DELETE goes out as every other call does, under the session's
+# own pin and a time limit. Through 1.3.2 it went through sandhi's RPC path: with
+# no limit, so a stalled driver held yantra_close and yantra_exit for ever; and
+# under the pin last registered for the endpoint, so after a pin change it was
+# refused and the remote browser stayed open. CHANGELOG [1.3.3]
 fn wd_close(wd): i64 {
     if (wd == 0) { return 0; }
     if (load64(wd + 40) != 0) { return 0; }
     store64(wd + 40, 1);
-    sandhi_wd_delete_session(wd_base(wd), wd_session_id(wd));
-    _yantra_arena_end(load64(wd + 24));
+    var a = _wd_begin(wd);
+    var url = _wd_url(wd, a, "");
+    var opts = _wd_opts(a, wd_policy(wd), _wd_close_ms, _WD_SMALL_BYTES);
+    if (url != 0 && opts != 0) { sandhi_http_delete_opts_a(a, url, _wd_headers(a, 0), opts); }
+    _yantra_arena_end(a);
     return 0;
 }
 

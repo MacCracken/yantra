@@ -18,12 +18,11 @@
 #
 # These are the low-level gate. The web/mobile surfaces wrap them in
 # yantra_web_set_tls_pin_ed25519 / yantra_mobile_set_tls_pin_* (0.8.2), which on
-# a good signature switch the endpoint to HTTPS; the open path then puts the
-# policy on every call's options and registers it in sandhi's endpoint-keyed
-# registry (sandhi_rpc_set_default_tls_policy, sandhi 1.6.3) for the session's
-# DELETE. Plain-HTTP/localhost endpoints ignore the policy, so localhost
-# sessions are unaffected. Tested in tests/m8.tcyr; see
-# docs/audit/2026-06-15-audit.md F-2 and docs/audit/2026-12-06-audit.md.
+# a good signature switch the endpoint to HTTPS; a session opened then puts the
+# policy on every call's options, its DELETE included. Plain-HTTP/localhost
+# endpoints ignore the policy, so localhost sessions are unaffected. Tested in
+# tests/m8.tcyr; see docs/audit/2026-06-15-audit.md F-2 and
+# docs/audit/2026-12-06-audit.md.
 
 # 1 when `hex` is a SHA-256 digest in hex: 64 hex digits, optionally split by
 # ':' (sandhi compares the normalized form with the peer's SPKI SHA-256). Any

@@ -37,8 +37,8 @@ fn yantra_mobile_set_host(host): i64 { _yantra_mobile_host = _yantra_dup_or(host
 fn yantra_mobile_host(): i64 { return _yantra_mobile_host; }
 
 # Pin the Appium endpoint cert by a sigil-signed SPKI hash (Ed25519 / hybrid),
-# mirroring the web verbs. On a good signature: switch to HTTPS + register the
-# pin so every per-action call enforces it. Returns 1 / 0 (YANTRA_ERR_VERIFY).
+# mirroring the web verbs. On a good signature: switch to HTTPS, with every call
+# of a session opened then under the pin. Returns 1 / 0 (YANTRA_ERR_VERIFY).
 fn yantra_mobile_set_tls_pin_ed25519(spki_hex, ed_sig, ed_pk): i64 {
     var pol = yantra_tls_pin_verify_ed25519(spki_hex, ed_sig, ed_pk);
     if (pol == 0) { return 0; }

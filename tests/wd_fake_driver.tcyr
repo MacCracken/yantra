@@ -143,10 +143,69 @@ fn case_session_outlives_its_scope(): i64 {
     return 0;
 }
 
+# Closing a session whose driver has stalled (it accepts the connection and never
+# answers) ends. Through 1.3.2 the DELETE had no time limit, so yantra_close and
+# yantra_exit hung for ever.
+fn case_close_on_a_stalled_driver(): i64 {
+    test_group("closing a session whose driver never answers");
+    var port[8];
+    var lfd = listen_any(&port);    # connections wait in its backlog, unaccepted
+    assert(lfd >= 0, "a driver that never answers");
+    _wd_set_endpoint("127.0.0.1", 0, 0);
+    var wd = wd_handle_new(_wd_base_url(load64(&port)), "S1");
+    assert_eq(_wd_close_ms, 60000, "a close may take 60 s");
+    _wd_close_ms = 300;
+    var t0 = clock_now_ms();
+    wd_close(wd);
+    var took = clock_now_ms() - t0;
+    assert(took >= 250, "it waited for the answer");
+    assert(took < 5000, "and gave up after its budget");
+    _wd_close_ms = 60000;
+    assert_eq(wd_alive(wd), 0, "the session is closed");
+    sock_close(lfd);
+    return 0;
+}
+
+# Any number of pinned endpoints can be opened. Through 1.3.2 each open put its
+# pin in sandhi's per-endpoint table for the DELETE alone; the table holds 16, so
+# the 17th endpoint was refused with VERIFY before anything was sent.
+fn case_many_pinned_endpoints(): i64 {
+    test_group("a 17th pinned endpoint");
+    var pin = sandhi_tls_policy_new_pinned("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08");
+    _wd_set_endpoint("127.0.0.1", 1, pin);
+    var refused = 0;
+    for (var i = 1; i <= 17; i = i + 1) {
+        assert_eq(wd_connect_timeout(i, "{}", 1000), 0, "nothing listens there");
+        if (wd_last_fail_code() != YANTRA_ERR_CONNECT) { refused = refused + 1; }
+    }
+    assert_eq(refused, 0, "every one of 17 pinned endpoints reports CONNECT, not VERIFY");
+    _wd_set_endpoint("127.0.0.1", 0, 0);
+    return 0;
+}
+
+# What an open and close leave on the heap that is never freed. 1.3.2: 365 KB.
+fn case_open_and_close_cost(): i64 {
+    test_group("what an open and close leave behind");
+    var port[8];
+    var rfd[8];
+    var pid = driver_start(&port, &rfd);
+    yantra_web_set_wd_port(load64(&port));
+    yantra_close(yantra_web_open("chrome"));
+    var b0 = alloc_used();
+    for (var i = 0; i < 20; i = i + 1) { yantra_close(yantra_web_open("chrome")); }
+    assert(alloc_used() - b0 < 20 * 32768, "under 32 KB each");
+    var log = driver_log(pid, load64(&rfd));
+    assert(strstr(log, "DELETE /session/S1 HTTP/1.1") >= 0, "each close reached the driver");
+    return 0;
+}
+
 fn main() {
     alloc_init();
     yantra_set_open_retry(1, 0);
     case_session_outlives_its_scope();
+    case_many_pinned_endpoints();
+    case_open_and_close_cost();
+    case_close_on_a_stalled_driver();
     return assert_summary();
 }
 

@@ -31,10 +31,16 @@ None of the rest is set:
 - Every call runs in the session's arena (`arena_allocator_growable`), reset at the start of the
   next call. Whatever a call hands back (an element id, a string) is copied to the global heap
   first.
-- The pin is also registered in sandhi's endpoint-keyed registry, for one call that still goes
-  through sandhi's RPC layer: the session DELETE. sandhi has no DELETE with options, so that
-  call alone has no time limit.
+- The session DELETE is one of these calls since 1.3.3, with 60 s (`_wd_close_ms`). Through 1.3.2
+  it went through sandhi's RPC layer, since sandhi had no DELETE with options: it had no time
+  limit, and it took its pin from sandhi's endpoint-keyed table, which holds 16 endpoints and one
+  pin for each.
 
-The upstream ask is filed as cyrius
-`docs/development/issues/2026-12-06-sandhi-rpc-calls-take-no-options.md`. The steps for when it
-lands are under "Repair after cyrius fixes" in the roadmap.
+## Why yantra does not go back (1.3.3)
+
+sandhi 1.14.8 answered the filing (cyrius
+`docs/development/issues/2026-12-06-sandhi-rpc-calls-take-no-options.md`): a DELETE with options
+(`sandhi_http_delete_opts_a`), which yantra now uses, and default options registered per base URL
+for the RPC and WebDriver verbs. The registered options do not fit here. They are one set for an
+endpoint, while yantra gives each kind of call its own time limit and reply cap, and each session
+the pin it was opened with. Two sessions on one endpoint can hold different pins.

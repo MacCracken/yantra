@@ -423,13 +423,12 @@ fn _web_open_cdp(port): i64 {
 # Open a WebDriver / Appium session with bounded retry, within `budget_ms` a
 # try. Returns a wd handle, or 0 with the last error set from the failure:
 # CONNECT when the driver could not be reached, SESSION when it answered
-# without a session (VERIFY for a pin that could not be registered), with the
-# stage, error kind and HTTP status in the message. Only an attempt that never
-# reached the driver is retried. Through 1.2.0 the web path retried a driver
-# that had refused the capabilities (four browser launches) and reported
-# CONNECT, and the mobile path retried after a 7 min timeout (a POST /session
-# that may have started a session) and always reported SESSION.
-# CHANGELOG [1.2.1]
+# without a session, with the stage, error kind and HTTP status in the message.
+# Only an attempt that never reached the driver is retried. Through 1.2.0 the
+# web path retried a driver that had refused the capabilities (four browser
+# launches) and reported CONNECT, and the mobile path retried after a 7 min
+# timeout (a POST /session that may have started a session) and always reported
+# SESSION. CHANGELOG [1.2.1]
 fn _yantra_wd_open(port, caps, budget_ms, what): i64 {
     var n = _yantra_open_attempts_get();
     var wd = 0;

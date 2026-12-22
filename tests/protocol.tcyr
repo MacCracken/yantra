@@ -190,8 +190,6 @@ fn case_wd_open_failures(): i64 {
     _wd_dbg_msg = "bad caps";
     assert(strstr(wd_last_fail_msg("open failed"), "status=500): bad caps") >= 0, "the message ends with the reason");
     _wd_dbg_msg = 0;
-    _wd_dbg_stage = 6;
-    assert_eq(wd_last_fail_code(), YANTRA_ERR_VERIFY, "a pin that would not register: VERIFY");
     _wd_dbg_stage = 7;
     assert_eq(wd_last_fail_retryable(), 0, "no usable endpoint is not retried");
     assert_eq(wd_last_fail_code(), YANTRA_ERR_CONNECT, "no usable endpoint: CONNECT");
