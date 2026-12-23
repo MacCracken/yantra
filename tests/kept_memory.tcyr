@@ -8,7 +8,8 @@
 # reclaimed memory with 0x55, and then checks that yantra still answers right
 # and that it wrote no filled byte. CHANGELOG [1.3.3]
 #
-# 1.3.1 did this for the session registry (tests/m5.tcyr, R1 - R4).
+# 1.3.1 did this for the session registry (tests/m5.tcyr, R1 - R4), 1.3.4 for what
+# 1.3.3 left: a refused open's reason, and a heap past its first region.
 
 include "lib/net.cyr"
 include "lib/mmap.cyr"
@@ -353,6 +354,84 @@ fn case_driver_reason(): i64 {
     return 0;
 }
 
+# ── the session registry ────────────
+# An alloc_reset() empties it (1.3.1; tests/m5.tcyr, R1 - R4). Through 1.3.3 a
+# reset was seen by an 8-byte heap block it zeroes, but it zeroes only the heap's
+# first region (256 MB; 16 MB on Windows). Once a program had outgrown that, the
+# block lay past it, no reset was seen again, and yantra_teardown_all closed
+# sessions through memory the program had been given since.
+const REGION = 268435456;
+
+# Allocate until the heap's first region, which starts at `base`, has no room for
+# even 8 bytes: every later block comes from past it.
+fn outgrow_first_region(base): i64 {
+    for (var n = 1048576; n >= 8; n = n / 2) {
+        loop {
+            var p = alloc(n);
+            if (p < base || p >= base + REGION) { break; }
+        }
+    }
+    return 0;
+}
+
+fn case_registry_past_the_first_region(): i64 {
+    test_group("the registry, once the heap has outgrown its first region");
+    alloc_reset();
+    var one = 0x1000;    # stand-ins, never dereferenced: nothing here tears them down
+    var two = 0x2000;
+    outgrow_first_region(alloc(8));
+    assert_eq(_yantra_register(one), 1, "register a session there");
+    assert_eq(yantra_open_session_count(), 1, "one is open");
+    alloc_reset();
+    assert_eq(yantra_open_session_count(), 0, "after alloc_reset() none is");
+    assert_eq(_yantra_register(two), 1, "register another");
+    assert_eq(yantra_open_session_count(), 1, "one is open");
+    alloc_reset();
+    var p = plant_in(default_alloc());
+    assert_eq(yantra_open_session_count(), 0, "after the next alloc_reset() none is");
+    yantra_teardown_all();
+    assert_eq(words_changed(p), 0, "no word of the program's memory was written");
+    return 0;
+}
+
+# What the registry maps is given back: a program that resets its heap after each
+# step keeps as many mappings as after its first.
+#ifdef CYRIUS_TARGET_LINUX
+fn mappings(): i64 {
+    var buf[4096];
+    var fd = sys_open("/proc/self/maps", 0, 0);
+    if (fd < 0) { return 0 - 1; }
+    var n = 0;
+    loop {
+        var got = sys_read(fd, &buf, 4096);
+        if (got <= 0) { break; }
+        for (var i = 0; i < got; i = i + 1) { if (load8(&buf + i) == 10) { n = n + 1; } }
+    }
+    sys_close(fd);
+    return n;
+}
+#endif
+fn case_a_reset_a_step(): i64 {
+    test_group("a hundred steps, each ended by alloc_reset()");
+    var kept = 1;
+    var m0 = 0;
+    for (var i = 0; i < 100; i = i + 1) {
+        for (var s = 1; s <= 70; s = s + 1) { _yantra_register(s * 4096); }    # past the first 64 slots
+        if (yantra_open_session_count() != 70) { kept = 0; }
+        alloc_reset();
+        if (yantra_open_session_count() != 0) { kept = 0; }
+        #ifdef CYRIUS_TARGET_LINUX
+        if (i == 0) { m0 = mappings(); }
+        #endif
+    }
+    assert_eq(kept, 1, "each registers its own sessions, and its reset forgets them");
+    #ifdef CYRIUS_TARGET_LINUX
+    assert(m0 > 0, "the mappings can be counted");
+    assert_eq(mappings(), m0, "and there are as many after the last as after the first");
+    #endif
+    return 0;
+}
+
 fn main() {
     alloc_init();
     case_page_js();
@@ -362,6 +441,8 @@ fn main() {
     case_settings_past_the_pool();
     case_error_message();
     case_driver_reason();
+    case_registry_past_the_first_region();
+    case_a_reset_a_step();
     return assert_summary();
 }
 
