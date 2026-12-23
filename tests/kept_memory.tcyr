@@ -374,6 +374,25 @@ fn outgrow_first_region(base): i64 {
     return 0;
 }
 
+# 1.3.4 sees a reset by a mark on the stdlib's lists of spare arena chunks, 64 of
+# them by size, where the arenas a program frees go too. Neither may be taken for
+# the other: this frees one arena on every list, before the reset and after it.
+fn free_arenas_of_every_size(): i64 {
+    for (var cap = 64; cap < 8192; cap = cap + 8) { arena_free(arena_new(cap)); }
+    return 0;
+}
+fn case_registry_beside_freed_arenas(): i64 {
+    test_group("the registry, beside the arenas a program freed");
+    alloc_reset();
+    assert_eq(_yantra_register(0x1000), 1, "register a session");
+    free_arenas_of_every_size();
+    assert_eq(yantra_open_session_count(), 1, "it is still open");
+    alloc_reset();
+    free_arenas_of_every_size();
+    assert_eq(yantra_open_session_count(), 0, "after alloc_reset() it is not");
+    return 0;
+}
+
 fn case_registry_past_the_first_region(): i64 {
     test_group("the registry, once the heap has outgrown its first region");
     alloc_reset();
@@ -441,6 +460,7 @@ fn main() {
     case_settings_past_the_pool();
     case_error_message();
     case_driver_reason();
+    case_registry_beside_freed_arenas();
     case_registry_past_the_first_region();
     case_a_reset_a_step();
     return assert_summary();

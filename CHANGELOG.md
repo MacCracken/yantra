@@ -31,11 +31,12 @@ program gets that with the cyrius release that carries it, not with this one.
 
 ### Tests
 
-- `tests/kept_memory.tcyr` 89 → 105 rows (103 off Linux): the driver's reason after a scope and after
+- `tests/kept_memory.tcyr` 89 → 108 rows (106 off Linux): the driver's reason after a scope and after
   a reset; the registry in a heap that has outgrown its first region; a hundred steps that each open
   sessions and reset, with as many memory mappings after the last as after the first. On 1.3.3 five
   of them fail and the program then crashes, on x86_64, the Raspberry Pi and both Macs; on Windows
-  1.3.3 crashes too.
+  1.3.3 crashes too. Three more rows hold the new way a reset is seen: arenas the program frees, of
+  every size, neither hide a session nor hide a reset. (1.3.3 passes those three.)
 - `tests/wd_fake_driver.tcyr` 36 → 42: a driver that refuses the session, and its reason after a
   reset. `tests/protocol.tcyr` 115 → 116: a long reason is cut to 160 bytes.
 - Live: Chrome 158 over CDP 126/126 (ecb) and Firefox 161 104/104 (Raspberry Pi). The offline suite

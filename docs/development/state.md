@@ -525,9 +525,10 @@ before the src modules, for `security.cyr`).
   - the selector translation for web, Android and iOS, and the builders' escaping.
 
   Its mutations are listed in its header.
-- `tests/kept_memory.tcyr` (**105/105**, 103 off Linux; 89 in 1.3.3) — what yantra keeps survives `alloc_reset()` and
+- `tests/kept_memory.tcyr` (**108/108**, 106 off Linux; 89 in 1.3.3) — what yantra keeps survives `alloc_reset()` and
   a dropped `alloc_push` scope: page scripts, session arenas, settings, pins, the last error's message; 1.3.4 the
-  driver's reason, the registry in a heap past its first region, and a hundred resets with no mapping left behind.
+  driver's reason, the registry in a heap past its first region and beside arenas the program freed, and a hundred
+  resets with no mapping left behind.
 - `tests/wd_fake_driver.tcyr` (**42/42**; 36 in 1.3.3) — a WebDriver session against a forked fake driver: refused, opened
   inside a scope, closed on a stalled driver, 17 pinned endpoints, the heap an open and close leaves.
 - `tests/cdp_reply_wait.tcyr` (**21/21**, 1.3.3) — how a CDP command waits: a reply behind 1500 events, a late
