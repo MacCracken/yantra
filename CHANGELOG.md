@@ -82,6 +82,8 @@ Answers:
   chromedriver, WebKit, Safari and Android pass in CI, the first run of the new dialog rows on them.
 - CI installs geckodriver 0.37.1 by name. It asked GitHub's API for the latest without a token, and
   the Firefox job failed when the runner's address had used up its anonymous requests.
+- CI's actions are at their latest stable majors, all on Node 24. `setup-chrome` v2 installs Chrome
+  for Testing: chromium-smoke passes on 159, 126/126.
 
 ## [1.3.2] - 2026-12-20
 
