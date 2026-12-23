@@ -24,7 +24,7 @@ runs:
 
     - name: Cache toolchain
       id: cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ~/.cyrius
         # Keyed on runner OS+arch so the macOS and Linux caches stay split.

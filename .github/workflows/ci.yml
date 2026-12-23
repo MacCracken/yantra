@@ -16,7 +16,7 @@ jobs:
     name: Build & Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Cyrius
         uses: ./.github/actions/setup-cyrius
@@ -91,7 +91,7 @@ jobs:
         run: bash scripts/ci/no-undefined-fns.sh
 
       - name: Upload library bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: yantra-dist
           path: dist/yantra.cyr
@@ -102,7 +102,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-and-test]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Cyrius
         uses: ./.github/actions/setup-cyrius
@@ -114,9 +114,10 @@ jobs:
       # happens to ship. The preinstalled google-chrome drifts with the
       # ubuntu-latest image and was the "Chromium did not come up" break; this
       # mirrors the setup-firefox step in the e2e-firefox job below.
+      # From v2 on, `stable` is Chrome for Testing, not the branded build.
       - name: Setup Chrome
         id: setup-chrome
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: stable
           install-dependencies: true
@@ -151,7 +152,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-and-test]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Cyrius
         uses: ./.github/actions/setup-cyrius
@@ -179,7 +180,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-and-test]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Cyrius
         uses: ./.github/actions/setup-cyrius
@@ -220,7 +221,7 @@ jobs:
     # the other web e2e jobs. (Was non-blocking while that fix was unconfirmed —
     # see architecture 004 for the WebKitGTK browserName-mismatch background.)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Cyrius
         uses: ./.github/actions/setup-cyrius
@@ -263,7 +264,7 @@ jobs:
     # web jobs. Safari has no headless mode; the hosted macOS runner has a GUI
     # session and passwordless sudo, which `safaridriver --enable` needs.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Cyrius
         uses: ./.github/actions/setup-cyrius
@@ -289,7 +290,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-and-test]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Cyrius
         uses: ./.github/actions/setup-cyrius
@@ -305,7 +306,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '20'
 
@@ -342,7 +343,7 @@ jobs:
     # The generation is derived from the active Xcode at run time — see the boot
     # step below and architecture 005.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Cyrius
         uses: ./.github/actions/setup-cyrius
@@ -351,7 +352,7 @@ jobs:
         run: cyrius lib sync --full
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '20'
 
@@ -479,7 +480,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [build-and-test]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup Cyrius
         uses: ./.github/actions/setup-cyrius
@@ -494,7 +495,7 @@ jobs:
         run: scripts/bench-history.sh
 
       - name: Upload bench history
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bench-history
           path: bench-history.csv
