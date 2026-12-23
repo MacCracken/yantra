@@ -2,6 +2,43 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.4] - 2026-12-23
+
+The two places 1.3.3 left where yantra kept heap memory that a program's `alloc_reset()` gives back
+to the program. **Pin: cyrius 6.8.0** (unchanged). The public API is unchanged: 58 verbs.
+
+### Fixed
+
+- **`yantra_exit` and `yantra_teardown_all` no longer crash after `alloc_reset()` in a program that
+  had used a lot of heap.** A reset empties the registry of open sessions (1.3.1), but yantra noticed
+  the reset only while the heap was still in its first region: 256 MB, **16 MB on Windows**. A program
+  that had outgrown it before its first open, and later left a session open across a reset, had that
+  session closed through its own new data, and crashed.
+  `yantra_open_session_count` still counted the session. Now every reset is noticed.
+- **`wd_last_fail_msg` answers the driver's reason after `alloc_reset()`,** or after the `alloc_push`
+  scope the open ran in was reset. It answered the program's own bytes, up to the first zero, and
+  wrote past the end of its buffer when there were more than about 200 of them. Only a program
+  that calls `wd_connect` itself could meet this: `yantra_web_open`, `yantra_mobile_open` and
+  `yantra_last_error_str` read the reason at once.
+
+cyrius's report of this class
+(`2026-12-22-four-folds-keep-alloc-memory-across-alloc-reset.md`) names `_wd_check_scripts`, the
+table of WebDriver check scripts in 1.3.2. 1.3.3 had already removed it: on 1.3.2 a WebDriver click
+after a reset crashes, on 1.3.3 and here it works.
+
+The gap 1.3.3 names, HTTPS after `alloc_reset()`, is sandhi's. sandhi 1.14.11 lists it as fixed; a
+program gets that with the cyrius release that carries it, not with this one.
+
+### Tests
+
+- `tests/kept_memory.tcyr` 89 → 105 rows (103 off Linux): the driver's reason after a scope and after
+  a reset; the registry in a heap that has outgrown its first region; a hundred steps that each open
+  sessions and reset, with as many memory mappings after the last as after the first. On 1.3.3 five
+  of them fail and the program then crashes, on x86_64, the Raspberry Pi and both Macs; on Windows
+  1.3.3 crashes too.
+- `tests/wd_fake_driver.tcyr` 36 → 42: a driver that refuses the session, and its reason after a
+  reset. `tests/protocol.tcyr` 115 → 116: a long reason is cut to 160 bytes.
+
 ## [1.3.3] - 2026-12-22
 
 A test program that reclaims memory between steps (`alloc_reset()`, or an `alloc_push` scope) can
