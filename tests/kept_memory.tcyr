@@ -313,6 +313,46 @@ fn case_error_message(): i64 {
     return 0;
 }
 
+# Why the driver refused a session is read by wd_last_fail_msg, whenever its
+# caller asks. Through 1.3.3 it was a heap block kept in a global: after a reset
+# the message was the program's memory, up to its first zero byte, copied into a
+# buffer with room for 160 bytes of it.
+const REFUSED = "{\"value\":{\"error\":\"session not created\",\"message\":\"no such device\"}}";
+fn refuse(): i64 {
+    _wd_dbg_stage = 3;
+    _wd_dbg_errkind = 0;
+    _wd_dbg_status = 500;
+    _wd_dbg_msg = _wd_reason(json_v_parse_buf(REFUSED, strlen(REFUSED)));
+    return 0;
+}
+fn reason_is_whole(p): i64 {
+    var m = wd_last_fail_msg("open failed");
+    assert(strlen(m) < 200, "the message is as long as its text");
+    if (strlen(m) < 200) {
+        assert_streq(m, "open failed (stage=3 errkind=0/OK status=500): no such device", "it ends with the driver's reason");
+    }
+    assert_eq(words_changed(p), 0, "no word of the program's memory was written");
+    return 0;
+}
+fn case_driver_reason(): i64 {
+    test_group("the driver's reason, given inside a scope that is gone");
+    var step = arena_allocator_growable(STEP);
+    alloc_push(step);
+    refuse();
+    alloc_pop();
+    reset_via(step);
+    reason_is_whole(plant_in(step));
+    test_group("the driver's reason, after alloc_reset()");
+    alloc_reset();                         # so the plant covers what refuse() takes
+    refuse();
+    alloc_reset();
+    reason_is_whole(plant_in(default_alloc()));
+    _wd_dbg_stage = 0;
+    _wd_dbg_status = 0;
+    _wd_dbg_msg = 0;
+    return 0;
+}
+
 fn main() {
     alloc_init();
     case_page_js();
@@ -321,6 +361,7 @@ fn main() {
     case_settings();
     case_settings_past_the_pool();
     case_error_message();
+    case_driver_reason();
     return assert_summary();
 }
 

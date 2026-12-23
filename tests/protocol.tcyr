@@ -187,6 +187,11 @@ fn case_wd_open_failures(): i64 {
     var ej = "{\"value\":{\"error\":\"session not created\"}}";
     assert_streq(_wd_reason(json_v_parse_buf(ej, strlen(ej))), "session not created",
         "the error code stands in for a missing message");
+    var lj = alloc(400);
+    var lo = _cdp_b_cstr(lj, 0, "{\"value\":{\"message\":\"");
+    memset(lj + lo, 120, 300);
+    lo = _cdp_b_cstr(lj, lo + 300, "\"}}");
+    assert_eq(strlen(_wd_reason(json_v_parse_buf(lj, lo))), 160, "a long reason is cut to 160 bytes");
     _wd_dbg_msg = "bad caps";
     assert(strstr(wd_last_fail_msg("open failed"), "status=500): bad caps") >= 0, "the message ends with the reason");
     _wd_dbg_msg = 0;

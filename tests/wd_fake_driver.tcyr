@@ -38,14 +38,14 @@ fn listen_any(port_out): i64 {
     return lfd;
 }
 
-# Read one request from `cfd` into buf (its headers and Content-Length body);
-# the length of its first line.
+# Read one request from `cfd` into buf (its headers and Content-Length body, as a
+# cstr), at most cap - 1 bytes; the length of its first line.
 fn read_request(cfd, buf, cap): i64 {
     var got = 0;
     var want = 0 - 1;
     loop {
         if (want >= 0 && got >= want) { break; }
-        var t, n = sock_recv(cfd, buf + got, cap - got);
+        var t, n = sock_recv(cfd, buf + got, cap - 1 - got);
         if (is_err_result(t) == 1 || n <= 0) { break; }
         got = got + n;
         var he = _cdp_http_body_at(buf, got);
@@ -54,13 +54,15 @@ fn read_request(cfd, buf, cap): i64 {
             want = if (cl > 0) { he + cl } else { he };
         }
     }
+    store8(buf + got, 0);
     var line = 0;
     while (line < got && load8(buf + line) != 13) { line = line + 1; }
     return line;
 }
 
-# The driver: "S1" to a new session, null to anything else. Never returns; it
-# ends when the test stops it, or after 30 s with no request.
+# The driver: "S1" to a new session, or a refusal when its capabilities name the
+# browser "nowhere"; null to anything else. Never returns; it ends when the test
+# stops it, or after 30 s with no request.
 fn driver(lfd, log): i64 {
     var buf = alloc(65536);
     sock_set_recv_timeout(lfd, 30, 0);
@@ -68,12 +70,20 @@ fn driver(lfd, log): i64 {
         var t, cfd = sock_accept(lfd);
         if (is_err_result(t) == 1) { sys_exit_group(1); }
         var n = read_request(cfd, buf, 65536);
+        var refused = strstr(buf, "\"nowhere\"") >= 0;
         store8(buf + n, 10);
         sys_write(log, buf, n + 1);
         var body = "{\"value\":null}";
         if (memeq(buf, "POST /session ", 14) == 1) { body = "{\"value\":{\"sessionId\":\"S1\",\"capabilities\":{}}}"; }
+        var status = "200 OK";
+        if (refused) {
+            status = "500 Internal Server Error";
+            body = "{\"value\":{\"error\":\"session not created\",\"message\":\"no such browser\"}}";
+        }
         var out = alloc(256);
-        var o = _cdp_b_cstr(out, 0, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ");
+        var o = _cdp_b_cstr(out, 0, "HTTP/1.1 ");
+        o = _cdp_b_cstr(out, o, status);
+        o = _cdp_b_cstr(out, o, "\r\nConnection: close\r\nContent-Length: ");
         o = _cdp_b_int(out, o, strlen(body));
         o = _cdp_b_cstr(out, o, "\r\n\r\n");
         o = _cdp_b_cstr(out, o, body);
@@ -143,6 +153,29 @@ fn case_session_outlives_its_scope(): i64 {
     return 0;
 }
 
+# The reason a driver refused a session is still there to read after the program
+# has reset its heap. Through 1.3.3 wd_last_fail_msg answered the program's own
+# memory in its place.
+fn case_refusal_outlives_a_reset(): i64 {
+    test_group("why a driver refused a session, after alloc_reset()");
+    var port[8];
+    var rfd[8];
+    var pid = driver_start(&port, &rfd);
+    var caps = "{\"capabilities\":{\"alwaysMatch\":{\"browserName\":\"nowhere\"}}}";
+    alloc_reset();    # so the plant below covers what the open takes
+    assert_eq(wd_connect(load64(&port), caps), 0, "the driver refuses");
+    var said = "refused (stage=3 errkind=0/OK status=500): no such browser";
+    assert_streq(wd_last_fail_msg("refused"), said, "and says why");
+    alloc_reset();
+    var p = alloc(1048576);
+    memset(p, 0x55, 1048576);
+    var m = wd_last_fail_msg("refused");
+    assert(strlen(m) < 200, "after a reset the message is as long as its text");
+    if (strlen(m) < 200) { assert_streq(m, said, "and says the same"); }
+    driver_log(pid, load64(&rfd));
+    return 0;
+}
+
 # Closing a session whose driver has stalled (it accepts the connection and never
 # answers) ends. Through 1.3.2 the DELETE had no time limit, so yantra_close and
 # yantra_exit hung for ever.
@@ -203,6 +236,7 @@ fn main() {
     alloc_init();
     yantra_set_open_retry(1, 0);
     case_session_outlives_its_scope();
+    case_refusal_outlives_a_reset();
     case_many_pinned_endpoints();
     case_open_and_close_cost();
     case_close_on_a_stalled_driver();
