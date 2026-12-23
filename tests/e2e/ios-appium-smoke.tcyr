@@ -11,6 +11,12 @@
 #   appium &
 #   cyrius test tests/e2e/ios-appium-smoke.tcyr
 #
+# After an Xcode update, run `sudo xcodebuild -runFirstLaunch` once. Until then
+# every simctl call prints "Install Failed: Authorization is required" on stderr,
+# Appium takes that for a failed call, and the session create answers 500 ("The
+# IPHONE_SIMULATOR_ROOT environment variable value cannot be retrieved"). Seen
+# with Xcode 27.3 and the xcuitest driver 11.9.0.
+#
 # If Appium can't auto-pick the simulator, set the target first in code:
 #   yantra_mobile_set_ios_device("iPhone 17", "26.5")
 

@@ -384,7 +384,7 @@ backends stubbed pending transport-layer depth.
 | Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 83/83 on ecb (Safari 27.2, 2026-12-06, 1.3.0); gating `e2e-safari` CI job. Quit Safari before a local run: safaridriver must launch it ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
 | Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 83/83 against chromedriver 158 (1.3.0) |
 | Android (native apps) | Appium → UiAutomator2 (W3C requests on sandhi's HTTP client) | **LIVE (M3)** — `yantra_mobile_open("android",…)`/`tap`/`type`/`close` + the element-state verbs; e2e in CI against an android-34 x86_64 emulator (1.2.0 grew it to 11 rows; 4/4 through 1.1.0) |
-| iOS (native apps) | Appium → XCUITest (W3C requests on sandhi's HTTP client) | **LIVE (M4)** — `yantra_mobile_open("ios",…)`/`tap`/`type`/`close` + the element-state verbs; e2e 17/17 against the iOS 26.5 simulator (ecb, 2026-12-06, 1.3.0) |
+| iOS (native apps) | Appium → XCUITest (W3C requests on sandhi's HTTP client) | **LIVE (M4)** — `yantra_mobile_open("ios",…)`/`tap`/`type`/`close` + the element-state verbs; e2e 17/17 against the iOS 27.0 simulator (ecb, 2026-12-22, 1.3.3) and iOS 26.5 (2026-12-06, 1.3.0) |
 
 > **HTTP-transport note (updated 1.2.1)**: the **M2 WebDriver and M3 Appium**
 > backends ride the stdlib **`sandhi`** HTTP client. Since 1.2.1 yantra builds the
