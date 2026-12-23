@@ -38,6 +38,9 @@ program gets that with the cyrius release that carries it, not with this one.
   1.3.3 crashes too.
 - `tests/wd_fake_driver.tcyr` 36 → 42: a driver that refuses the session, and its reason after a
   reset. `tests/protocol.tcyr` 115 → 116: a long reason is cut to 160 bytes.
+- Live: Chrome 158 over CDP 126/126 (ecb) and Firefox 161 104/104 (Raspberry Pi). The offline suite
+  passes on x86_64 and on the Pi and both Macs. On Windows the tests that need no fork or socket
+  pair pass.
 
 ## [1.3.3] - 2026-12-22
 

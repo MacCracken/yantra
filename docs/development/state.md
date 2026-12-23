@@ -10,7 +10,7 @@
 registry however much heap the program had used (past the heap's first region, 256 MB or 16 MB on Windows, the reset
 went unseen and `yantra_exit` crashed), and a refused open's reason (`wd_last_fail_msg`) is static text. No global of
 yantra holds heap memory now, except the registry's slot array on cx and agnos, which is taken anew after each reset.
-Before it:
+E2E: Chrome 158 (CDP) 126/126 on ecb, Firefox 161 104/104 on pi; the other backends in CI. Before it:
 
 **1.3.3** — 2026-12-22. Pin cyrius 6.8.0. What yantra keeps survives the program's own `alloc_reset()` and
 `alloc_push` scopes (page scripts, session arenas, hosts, TLS pins); a WebDriver close is bounded and goes out under
