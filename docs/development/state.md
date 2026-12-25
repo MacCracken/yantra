@@ -9,9 +9,10 @@
 **1.3.5** — 2026-12-25. Pin cyrius 6.8.3. Where the clock cannot be read (a seccomp filter that refuses
 `clock_gettime`) yantra's four waits end: the element wait, the retry of a failed action, the load wait of a CDP
 navigation, and the wait for a CDP reply. They measure their limits by the time yantra has waited, one count for the
-process, so there a wait lasts longer than its limit (CHANGELOG lists what stays different). The pin adds riscv64 Linux:
-the offline suite passes on the riscv64 board (rv). E2E: Chromium 141 (CDP) 126/126 on ecb, Firefox 161 104/104 on pi;
-the other backends in CI. Before it:
+process, so there a wait lasts longer than its limit (CHANGELOG lists what stays different). On Safari a selector that
+does not parse fails at once: its driver says "timeout" for one, so the page is asked (architecture 006). The pin adds
+riscv64 Linux: the offline suite passes on the riscv64 board (rv). E2E: Chromium 141 (CDP) 126/126 on ecb, Firefox 161
+104/104 on pi, Safari 18.6 85/97 on ach behind a locked screen (no click lands there); the other backends in CI. Before it:
 
 **1.3.4** — 2026-12-23. Pin cyrius 6.8.0. The rest of what 1.3.3 began: an `alloc_reset()` empties the session
 registry however much heap the program had used (past the heap's first region, 256 MB or 16 MB on Windows, the reset
@@ -394,7 +395,7 @@ backends stubbed pending transport-layer depth.
 | Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 126/126 against headless Chromium 141 (1.3.5) |
 | Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 104/104 against Firefox 161 (1.3.5) |
 | WebKit (WebKitGTK) | W3C WebDriver | **LIVE (M2)** — `yantra_web_open("webkit")`, same WebDriver wire as Firefox |
-| Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 83/83 on ecb (Safari 27.2, 2026-12-06, 1.3.0); gating `e2e-safari` CI job. Quit Safari before a local run: safaridriver must launch it ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
+| Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 83/83 on ecb (Safari 27.2, 2026-12-06, 1.3.0); gating `e2e-safari` CI job. Quit Safari and unlock the screen before a local run: safaridriver must launch it, and behind a locked screen no click lands ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
 | Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 83/83 against chromedriver 158 (1.3.0) |
 | Android (native apps) | Appium → UiAutomator2 (W3C requests on sandhi's HTTP client) | **LIVE (M3)** — `yantra_mobile_open("android",…)`/`tap`/`type`/`close` + the element-state verbs; e2e in CI against an android-34 x86_64 emulator (1.2.0 grew it to 11 rows; 4/4 through 1.1.0) |
 | iOS (native apps) | Appium → XCUITest (W3C requests on sandhi's HTTP client) | **LIVE (M4)** — `yantra_mobile_open("ios",…)`/`tap`/`type`/`close` + the element-state verbs; e2e 17/17 against the iOS 27.0 simulator (ecb, 2026-12-22, 1.3.3) and iOS 26.5 (2026-12-06, 1.3.0) |
@@ -538,8 +539,9 @@ before the src modules, for `security.cyr`).
   a dropped `alloc_push` scope: page scripts, session arenas, settings, pins, the last error's message; 1.3.4 the
   driver's reason, the registry in a heap past its first region and beside arenas the program freed, and a hundred
   resets with no mapping left behind.
-- `tests/wd_fake_driver.tcyr` (**42/42**; 36 in 1.3.3) — a WebDriver session against a forked fake driver: refused, opened
-  inside a scope, closed on a stalled driver, 17 pinned endpoints, the heap an open and close leaves.
+- `tests/wd_fake_driver.tcyr` (**85/85**; 42 in 1.3.4) — a WebDriver session against a forked fake driver: refused, opened
+  inside a scope, closed on a stalled driver, 17 pinned endpoints, the heap an open and close leaves; 1.3.5 a selector
+  that does not parse and that the driver calls a "timeout", as Safari's does.
 - `tests/cdp_reply_wait.tcyr` (**23/23**; 21 off Linux, 21 in 1.3.3) — how a CDP command waits: a reply behind 1500
   events, a late one, one that is not whole; 1.3.5 one that never comes where the clock is refused.
 - `tests/protocol.tcyr` (**116/116**, 1.2.1; 1.3.0 adds the mouse command and click point, 1.3.3 the
@@ -588,7 +590,8 @@ before the src modules, for `security.cyr`).
   `E2E (WebDriver / chromedriver)`.
 - `tests/e2e/safari-smoke.tcyr` (1.2.0) — the same flow and shared cases through
   `yantra_web_open("safari")` (safaridriver, port 4445). **83/83** on ecb (Safari 27.2;
-  1.3.0; 78 in 1.2.1, 44 in 1.2.0). CI job
+  1.3.0; 78 in 1.2.1, 44 in 1.2.0). 97 rows in 1.3.5, which adds two XPaths that do not
+  parse. CI job
   `E2E (Safari / safaridriver)` on macos-latest.
 - `tests/e2e/firefox-smoke.tcyr` / `webkit-smoke.tcyr` — M6 web e2e for the
   remaining WebDriver targets. Same flow as the chromedriver smoke via

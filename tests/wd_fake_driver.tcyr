@@ -2,6 +2,17 @@
 # driver, offline (no browser needed). Linux and macOS: the driver is a forked
 # child of the test, which answers every request with a W3C reply and reports
 # each request line to the test through a pipe.
+#
+# MUTATIONS of 1.3.5's question to the page (wd_locate, _wd_ask_selector; run when
+# written, each fails the rows named):
+#   - none is asked (1.3.4's source): every row of the group "a selector that does
+#     not parse" but its set-up's, and "a session that is gone says CONNECT";
+#   - every "timeout" read as a bad selector: "… the whole wait, then NO_ELEMENT";
+#   - the selector goes into the script unescaped: "a selector with quotes …";
+#   - an XPath goes to querySelector: "an XPath is refused";
+#   - an answer that is false, or none, read as a bad selector: "a selector that
+#     parses …", "a page that does not answer …";
+#   - an app asked, or every failed find: "no script was sent in the three".
 
 include "lib/net.cyr"
 include "lib/mmap.cyr"
@@ -60,9 +71,60 @@ fn read_request(cfd, buf, cap): i64 {
     return line;
 }
 
-# The driver: "S1" to a new session, or a refusal when its capabilities name the
-# browser "nowhere"; null to anything else. Never returns; it ends when the test
-# stops it, or after 30 s with no request.
+# Does the request in `buf` hold `lit`?
+fn has(buf, lit): i64 {
+    if (strstr(buf, lit) >= 0) { return 1; }
+    return 0;
+}
+
+fn answer_error(status_out, status, body): i64 {
+    store64(status_out, status);
+    return body;
+}
+
+# What the driver answers the request in `buf`: the body, and the status through
+# `status_out`. "S1" to a new session, or a refusal when its capabilities name the
+# browser "nowhere". A find: "#absent" is not there and "p[" is refused, both as
+# W3C says; any other selector ends in "timeout", which is safaridriver's answer
+# for one that does not parse. A script: true when it hands one of the three
+# selectors here that do not parse to the parser of its kind, whole, as its
+# argument; the session is gone for "#gone", and "#broken" fails. null to
+# anything else.
+fn answer(buf, status_out): i64 {
+    store64(status_out, "200 OK");
+    if (has(buf, "\"nowhere\"") == 1) {
+        return answer_error(status_out, "500 Internal Server Error",
+            "{\"value\":{\"error\":\"session not created\",\"message\":\"no such browser\"}}");
+    }
+    if (memeq(buf, "POST /session ", 14) == 1) { return "{\"value\":{\"sessionId\":\"S1\",\"capabilities\":{}}}"; }
+    var find = memeq(buf, "POST /session/S1/element ", 25);
+    var script = memeq(buf, "POST /session/S1/execute/sync ", 30);
+    if (find == 1 && has(buf, "\"#absent\"") == 1) {
+        return answer_error(status_out, "404 Not Found", "{\"value\":{\"error\":\"no such element\"}}");
+    }
+    if (find == 1 && has(buf, "\"p[\"") == 1) {
+        return answer_error(status_out, "400 Bad Request", "{\"value\":{\"error\":\"invalid selector\"}}");
+    }
+    if (script == 1 && has(buf, "\"args\":[\"#gone\"]") == 1) {
+        return answer_error(status_out, "404 Not Found", "{\"value\":{\"error\":\"invalid session id\"}}");
+    }
+    if (find == 1 || (script == 1 && has(buf, "\"args\":[\"#broken\"]") == 1)) {
+        return answer_error(status_out, "408 Request Timeout",
+            "{\"value\":{\"error\":\"timeout\",\"message\":\"\",\"stacktrace\":\"\"}}");
+    }
+    if (script == 0) { return "{\"value\":null}"; }
+    var refused = 0;
+    if (has(buf, "document.querySelector(arguments[0])") == 1) {
+        refused = has(buf, "\"args\":[\"div[\"]") + has(buf, "\"args\":[\"a[title=\\\"x\\\\'\\\"]]\"]");
+    }
+    if (has(buf, "document.createExpression(arguments[0],null)") == 1) {
+        refused = has(buf, "\"args\":[\"//div[\"]");
+    }
+    return if (refused == 1) { "{\"value\":true}" } else { "{\"value\":false}" };
+}
+
+# The driver: the answer to each request, and its first line to `log`. Never
+# returns; it ends when the test stops it, or after 30 s with no request.
 fn driver(lfd, log): i64 {
     var buf = alloc(65536);
     sock_set_recv_timeout(lfd, 30, 0);
@@ -70,19 +132,13 @@ fn driver(lfd, log): i64 {
         var t, cfd = sock_accept(lfd);
         if (is_err_result(t) == 1) { sys_exit_group(1); }
         var n = read_request(cfd, buf, 65536);
-        var refused = strstr(buf, "\"nowhere\"") >= 0;
+        var status[8];
+        var body = answer(buf, &status);
         store8(buf + n, 10);
         sys_write(log, buf, n + 1);
-        var body = "{\"value\":null}";
-        if (memeq(buf, "POST /session ", 14) == 1) { body = "{\"value\":{\"sessionId\":\"S1\",\"capabilities\":{}}}"; }
-        var status = "200 OK";
-        if (refused) {
-            status = "500 Internal Server Error";
-            body = "{\"value\":{\"error\":\"session not created\",\"message\":\"no such browser\"}}";
-        }
         var out = alloc(256);
         var o = _cdp_b_cstr(out, 0, "HTTP/1.1 ");
-        o = _cdp_b_cstr(out, o, status);
+        o = _cdp_b_cstr(out, o, load64(&status));
         o = _cdp_b_cstr(out, o, "\r\nConnection: close\r\nContent-Length: ");
         o = _cdp_b_int(out, o, strlen(body));
         o = _cdp_b_cstr(out, o, "\r\n\r\n");
@@ -232,6 +288,112 @@ fn case_open_and_close_cost(): i64 {
     return 0;
 }
 
+# How often `lit` stands in `s`.
+fn count_of(s, lit): i64 {
+    var n = 0;
+    loop {
+        var at = strstr(s, lit);
+        if (at < 0) { break; }
+        n = n + 1;
+        s = s + at + strlen(lit);
+    }
+    return n;
+}
+
+# A session with a fake driver of its own, and `ms` as the element wait's limit:
+# short, so that what the driver reports of every try fits in the pipe.
+fn open_on_fake(ms, pid_out, rfd_out): i64 {
+    var port[8];
+    store64(pid_out, driver_start(&port, rfd_out));
+    yantra_web_set_wd_port(load64(&port));
+    var s = yantra_web_open("safari");
+    assert(s != 0, "a session opens");
+    _yantra_wait_timeout_ms = ms;
+    return s;
+}
+
+# A verb whose selector does not parse answered `got`; `what` names it.
+fn refused(got, what): i64 {
+    assert(got == 0 && yantra_last_error() == YANTRA_ERR_ACTION, what);
+    assert_streq(yantra_last_error_str(), "invalid selector", what);
+    return 0;
+}
+
+# safaridriver answers a find whose selector does not parse with "timeout", where
+# W3C says "invalid selector". The page is asked once, and the verb ends there.
+# Through 1.3.4 it was tried again until the 5 s were over, and the error was
+# NO_ELEMENT; is_visible answered 0 with no error.
+fn case_bad_selector_as_timeout(): i64 {
+    test_group("a selector that does not parse, which the driver calls a timeout");
+    var pid[8];
+    var rfd[8];
+    var s = open_on_fake(600, &pid, &rfd);
+    var t0 = clock_now_ms();
+    refused(yantra_click(s, "div["), "click says ACTION, invalid selector");
+    refused(yantra_click_now(s, "div["), "click_now says ACTION, invalid selector");
+    refused(yantra_type(s, "div[", "x"), "type says ACTION, invalid selector");
+    refused(yantra_text(s, "div["), "text says ACTION, invalid selector");
+    refused(yantra_attr(s, "div[", "id"), "attr says ACTION, invalid selector");
+    refused(yantra_is_visible(s, "div["), "is_visible says ACTION, invalid selector");
+    refused(yantra_is_enabled(s, "div["), "is_enabled says ACTION, invalid selector");
+    refused(yantra_click(s, "//div["), "an XPath is refused");
+    refused(yantra_click(s, "a[title=\"x\\'\"]]"), "a selector with quotes and a backslash is refused");
+    assert(clock_now_ms() - t0 < 2000, "the nine together take less than 2 s");
+    _yantra_wait_timeout_ms = 5000;
+    var log = driver_log(load64(&pid), load64(&rfd));
+    assert_eq(count_of(log, "POST /session/S1/element "), 9, "the nine made one find each");
+    assert_eq(count_of(log, "POST /session/S1/execute/sync "), 9, "and asked the page once each");
+    yantra_teardown_all();
+    return 0;
+}
+
+# A "timeout" that is not the selector's fault is tried again until the wait is
+# over: the page parses it, or cannot say.
+fn waits_out(s, sel, what): i64 {
+    var t0 = clock_now_ms();
+    assert_eq(yantra_click(s, sel), 0, what);
+    assert(clock_now_ms() - t0 >= 200 && yantra_last_error() == YANTRA_ERR_NO_ELEMENT, what);
+    return 0;
+}
+fn case_find_timed_out(): i64 {
+    test_group("a find that timed out for another reason");
+    var pid[8];
+    var rfd[8];
+    var s = open_on_fake(200, &pid, &rfd);
+    waits_out(s, "#slow", "a selector that parses: the whole wait, then NO_ELEMENT");
+    waits_out(s, "//slow", "an XPath that parses: the whole wait, then NO_ELEMENT");
+    waits_out(s, "#broken", "a page that does not answer: the whole wait, then NO_ELEMENT");
+    assert_eq(yantra_click(s, "#gone"), 0, "a session that is gone when the page is asked");
+    assert_eq(yantra_last_error(), YANTRA_ERR_CONNECT, "a session that is gone says CONNECT");
+    _yantra_wait_timeout_ms = 5000;
+    driver_log(load64(&pid), load64(&rfd));
+    yantra_teardown_all();
+    return 0;
+}
+
+# The question costs a call, so it is asked only after a "timeout", and only in a
+# browser: an Appium session has no page.
+fn case_question_not_asked(): i64 {
+    test_group("when the page is not asked");
+    var pid[8];
+    var rfd[8];
+    var s = open_on_fake(100, &pid, &rfd);
+    yantra_click(s, "p[");
+    assert_eq(yantra_last_error(), YANTRA_ERR_ACTION, "the driver says invalid selector: ACTION");
+    yantra_click(s, "#absent");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NO_ELEMENT, "the driver says no such element: NO_ELEMENT");
+    wd_set_mobile(yantra_session_backend(s), _WD_ANDROID);
+    var t0 = clock_now_ms();
+    yantra_click(s, "//div[");
+    assert(clock_now_ms() - t0 >= 100, "an app's find that timed out is tried again");
+    assert_eq(yantra_last_error(), YANTRA_ERR_NO_ELEMENT, "and ends with NO_ELEMENT");
+    _yantra_wait_timeout_ms = 5000;
+    var log = driver_log(load64(&pid), load64(&rfd));
+    assert_eq(count_of(log, "/execute/sync "), 0, "no script was sent in the three");
+    yantra_teardown_all();
+    return 0;
+}
+
 fn main() {
     alloc_init();
     yantra_set_open_retry(1, 0);
@@ -240,6 +402,9 @@ fn main() {
     case_many_pinned_endpoints();
     case_open_and_close_cost();
     case_close_on_a_stalled_driver();
+    case_bad_selector_as_timeout();
+    case_find_timed_out();
+    case_question_not_asked();
     return assert_summary();
 }
 

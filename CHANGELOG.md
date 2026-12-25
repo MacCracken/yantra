@@ -4,8 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.3.5] - 2026-12-25
 
-yantra's waits end where the clock cannot be read. **Pin: cyrius 6.8.3** (was 6.8.0). The public
-API is unchanged: 58 verbs.
+yantra's waits end where the clock cannot be read, and Safari refuses a bad selector at once.
+**Pin: cyrius 6.8.3** (was 6.8.0). The public API is unchanged: 58 verbs.
 
 ### Fixed
 
@@ -20,6 +20,20 @@ API is unchanged: 58 verbs.
   They now end with the same errors as elsewhere. yantra adds up the time it has waited, and
   measures its limits by that where the clock answers nothing. Where the clock can be read, nothing
   changes.
+
+- **Safari: a selector that does not parse fails at once**, with `YANTRA_ERR_ACTION` and "invalid
+  selector", as [1.2.1] promised for every browser. Safari's driver answers such a find with
+  "timeout" in place of W3C's "invalid selector", and yantra took that for an element that has not
+  come yet. So `click`, `type`, `text` and `attr` waited their 5 s and said `NO_ELEMENT`;
+  `click_now` and `is_enabled` said `NO_ELEMENT` at once; `is_visible` answered 0 with no error.
+  - After a "timeout" yantra now asks the page to parse the selector (CSS or XPath). One it refuses
+    ends the verb. For any other the wait goes on as before.
+  - It costs one call to the driver, and only after a "timeout": nothing changes for a driver that
+    answers as W3C says, or for an Appium session.
+  - Safari 18.6 answered "timeout" every time it was asked. In CI, on a newer Safari, the same click
+    failed at once in earlier runs and once took over 2 s before it said "invalid selector"; what the
+    driver answered there was not recorded.
+  - Still waited for on Safari: an XPath that parses but gives no elements, such as `//a|1`.
 
 cyrius's report (`2026-12-24-three-folds-wait-for-ever-where-the-clock-cannot-be-read.md`) names
 three of the four loops. The fourth is the retry of a click or an action (`_yantra_wait_act`).
@@ -50,6 +64,15 @@ What stays different on such a host:
   child is stopped after 5 s. They need Linux; elsewhere each is listed as not run.
 - `tests/cdp_http_short_send.tcyr` hung on riscv64: its filter had no numbers for that machine. It
   has them now, and a child that stops early no longer holds the test.
+- `tests/wd_fake_driver.tcyr` 42 → 85: a fake driver that says "timeout" as Safari's does. Every
+  verb, a CSS selector, an XPath, one with quotes; and the finds after which the wait must go on. 22
+  of the new rows fail on 1.3.4.
+- `tests/e2e/safari-smoke.tcyr` 92 → 97: an XPath that does not parse, and one with an undeclared
+  prefix.
+- Live on Safari 18.6 (Intel Mac), three runs: a click on `div[` fails after 5 to 8 ms; it took 5 s.
+  The smoke passes 85 of 97. The other twelve need a click to land. That Mac's screen was
+  locked and its display off, and there a click sent to the driver without yantra does not land
+  either. The same twelve fail without this repair, and six more.
 - Live: Chromium 141 over CDP 126/126 (ecb) and Firefox 161 104/104 (Raspberry Pi). Firefox again
   with the test's clock refused: every row but the one that reads the clock itself. The offline suite
   passes on x86_64, the Pi, the riscv64 board and both Macs. On Windows the tests that need no fork,
