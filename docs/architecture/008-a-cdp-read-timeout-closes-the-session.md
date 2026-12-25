@@ -17,6 +17,10 @@
   the reply, so it was reported as failed although it ran.
 - **`SO_RCVTIMEO` (30 s, `_CDP_RECV_TIMEOUT_S`) stays as a guard for a stall inside a frame.** That
   still ends the session, since the place in the stream is lost.
+- **Where the clock cannot be read** (`clock_now_ms` answers 0: a seccomp filter that refuses
+  `clock_gettime`) the deadline is never passed, so the end of one timed wait is the command's end
+  (1.3.5; it waited for ever). Each event begins the 30 s again there. The time waited is counted
+  for the verb's own limit, which `_yantra_now_ms` (`src/runtime.cyr`) measures without a clock.
 - **On an agnos kernel before 1.57.18** a socket cannot be waited for. There the read is bounded by
   `SO_RCVTIMEO` alone, and its expiry closes the session as it did before.
 

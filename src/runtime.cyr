@@ -65,7 +65,27 @@ fn yantra_last_error_str(): i64 {
 # Windows, so every auto-wait loop there spun without sleeping. CHANGELOG [1.0.9]
 fn _yantra_sleep_ms(ms): i64 {
     sleep_ms(ms);
+    _yantra_waited(ms);
     return 0;
+}
+
+# The clock yantra's waits read their deadlines by: monotonic ms, or, where that
+# clock cannot be read (a seccomp filter that refuses clock_gettime; clock_now_ms
+# answers 0 there since cyrius 6.8.3), the ms yantra has waited so far: its sleeps,
+# and the CDP replies that did not come (_cdp_await). Through 1.3.4 no deadline
+# passed there, so a wait for an element that never came, or for a page that never
+# loaded, went on for ever. The time a browser or driver takes to answer is not
+# counted, so such a wait lasts longer than its budget; the count is one for the
+# process, so the waits of threads that wait at once end sooner. CHANGELOG [1.3.5]
+var _yantra_waited_ms = 0;
+fn _yantra_waited(ms): i64 {
+    if (ms > 0) { atomic_fetch_add(&_yantra_waited_ms, ms); }
+    return 0;
+}
+fn _yantra_now_ms(): i64 {
+    var now = clock_now_ms();
+    if (now == 0) { return atomic_load(&_yantra_waited_ms); }
+    return now;
 }
 
 # ── retry / backoff (resilience) ────────────

@@ -488,7 +488,19 @@ fn _cdp_await(cdp, a, want): i64 {
             return 0;
         }
         var data = ws_recv_frame_timeout(ws, left, &opc, &len, &st);
-        if (data == 0 && load64(&st) == WS_RECV_TIMEOUT) { continue; }
+        if (data == 0 && load64(&st) == WS_RECV_TIMEOUT) {
+            # Where the clock cannot be read (it answers 0) the deadline never
+            # passes: the end of the timed wait is the command's, and its time
+            # counts for the wait the command is part of (_yantra_now_ms). Through
+            # 1.3.4 it waited for ever. Frames that keep coming still hold a
+            # command there. CHANGELOG [1.3.5]
+            if (clock_now_ms() == 0) {
+                _yantra_waited(left);
+                store64(cdp + 48, 1);
+                return 0;
+            }
+            continue;
+        }
         # An agnos kernel before 1.57.18 cannot wait for a socket: read, and let
         # the socket's own timeout bound it.
         if (data == 0 && load64(&st) == WS_RECV_ERROR) { data = ws_recv_frame(ws, &opc, &len); }

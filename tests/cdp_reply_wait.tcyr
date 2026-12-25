@@ -6,6 +6,13 @@
 # or click that made the page emit more was reported as failed although it ran;
 # and a reply later than 30 s closed the session, so every later verb failed.
 # CHANGELOG [1.3.3]
+# Through 1.3.4 a wait never ended where the clock cannot be read: the last two rows.
+# CHANGELOG [1.3.5]
+#
+# MUTATIONS (run when written, each fails the rows named), in `_cdp_await`:
+#   - no end where the clock answers 0: both rows of "where the clock cannot be read";
+#   - that end without `_yantra_waited(left)`: the page's row (a second look, -1);
+#   - that end without the mark that the reply was late: the command's row.
 
 include "lib/net.cyr"
 include "lib/mmap.cyr"
@@ -25,6 +32,7 @@ include "src/protocol/cdp.cyr"
 include "src/protocol/webdriver.cyr"
 include "src/web.cyr"
 include "src/mobile.cyr"
+include "tests/clock_refuse.cyr"
 
 # A session whose browser end is the fd written to `peer_out`.
 fn session(peer_out): i64 {
@@ -159,12 +167,38 @@ fn case_late_reply(): i64 {
     return 0;
 }
 
+# Where the clock cannot be read a reply that does not come is waited for once, not
+# for ever (1.3.5): the check says that the browser does not answer, and the session
+# stays open.
+fn refused_no_reply(): i64 {
+    var peer[8];
+    var cdp = session(&peer);
+    _cdp_reply_timeout_ms = 300;
+    if (cdp_check(cdp, "#a", 1) != _YANTRA_CK_DEAD) { return 1; }
+    return cdp_alive(cdp) != 1;
+}
+
+# A page too busy to answer uses up the wait for its load there, as it does where
+# the clock can be read: one look, and "not loaded" (0); not a second look as long
+# again, and a dead session (-1).
+fn refused_busy_page(): i64 {
+    var peer[8];
+    var c: YantraCdp = session(&peer);
+    _cdp_reply_timeout_ms = 300;
+    var s = _yantra_session_new(YANTRA_KIND_WEB, YANTRA_TP_CDP, c, c);
+    if (_web_wait_ready(s, _yantra_now_ms() + 300) != 0) { return 1; }
+    return c.next_id != 1;
+}
+
 fn main() {
     alloc_init();
     assert_eq(_cdp_reply_timeout_ms, 30000, "a command waits 30 s for its reply");
     case_many_events();
     case_half_a_character();
     case_late_reply();
+    test_group("where the clock cannot be read");
+    refused_row(&refused_no_reply, 290, "no clock: a command with no reply ends at its budget");
+    refused_row(&refused_busy_page, 290, "no clock: a page that does not answer uses up the wait for its load");
     return assert_summary();
 }
 

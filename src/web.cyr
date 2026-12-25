@@ -183,8 +183,8 @@ fn _web_tp(s): i64 { return load64(s + 24); }
 # The deadline for a wait that starts now: 5 s on, or now itself (a single
 # pass) when the session has auto-wait off.
 fn _yantra_deadline(s): i64 {
-    if (_web_autowait(s) == 0) { return clock_now_ms(); }
-    return clock_now_ms() + _yantra_wait_timeout_ms;
+    if (_web_autowait(s) == 0) { return _yantra_now_ms(); }
+    return _yantra_now_ms() + _yantra_wait_timeout_ms;
 }
 
 # The NOT_ACTIONABLE message for a failed check's answer.
@@ -232,12 +232,12 @@ fn _yantra_wait_until(session, sel, mode, deadline): i64 {
     var seen = _YANTRA_CK_NONE;
     var elv[8];
     loop {
-        var start = clock_now_ms();
+        var start = _yantra_now_ms();
         var ck = _yantra_probe(t, sel, mode, &elv);
         if (ck == _YANTRA_CK_READY) { return load64(&elv); }
         if (ck >= _YANTRA_CK_DEAD) { seen = ck; break; }
         if (ck != _YANTRA_CK_NONE) { seen = ck; }
-        var now = clock_now_ms();
+        var now = _yantra_now_ms();
         if (now >= deadline) { break; }
         # Passes start 5 ms apart: a pass that took longer (a click check waits two
         # frames) starts the next at once. CHANGELOG [1.2.1]
@@ -258,7 +258,7 @@ fn _web_wait_ready(session, deadline): i64 {
         if (st != 0 && streq(st, "complete") == 1) { return 1; }
         # The deadline first: a page too busy to answer has used up the wait, and
         # the look at the session would wait as long again. 1.3.3
-        if (clock_now_ms() >= deadline) { break; }
+        if (_yantra_now_ms() >= deadline) { break; }
         if (st == 0 && t.check("html", _YANTRA_MODE_ATTACHED) == _YANTRA_CK_DEAD) { return 0 - 1; }
         _yantra_sleep_ms(_YANTRA_WAIT_MS);
     }
@@ -310,14 +310,14 @@ fn _yantra_wait_act(session, sel, mode, op, arg): i64 {
         if (r == _YANTRA_OP_MISSED) {
             # The click found something else at the element's centre and sent
             # nothing: covered after its check passed. Wait on, as for a cover.
-            if (clock_now_ms() >= deadline) { _yantra_wait_fail(_YANTRA_CK_OBSCURED); break; }
+            if (_yantra_now_ms() >= deadline) { _yantra_wait_fail(_YANTRA_CK_OBSCURED); break; }
             _yantra_sleep_ms(pause);
             pause = pause * 2;
             if (pause > _YANTRA_RETRY_MAX_MS) { pause = _YANTRA_RETRY_MAX_MS; }
             continue;
         }
         if (r != 0) { return r; }
-        if (clock_now_ms() >= deadline) { break; }
+        if (_yantra_now_ms() >= deadline) { break; }
         # The re-check costs a round trip even where the mode's own check is free
         # (a W3C find answers only attached elements, so ATTACHED skips the call).
         var again = if (mode == _YANTRA_MODE_ATTACHED) { _YANTRA_MODE_PRESENT } else { mode };
@@ -505,7 +505,7 @@ fn yantra_navigate(session, url): i64 {
     var ok = t.navigate(url);
     if (ok == 0) { _yantra_set_err(YANTRA_ERR_NAV, "navigation failed"); }
     elif (_web_autowait(session) != 0 && _web_tp(session) == YANTRA_TP_CDP) {
-        var w = _web_wait_ready(session, clock_now_ms() + _YANTRA_NAV_TIMEOUT_MS);
+        var w = _web_wait_ready(session, _yantra_now_ms() + _YANTRA_NAV_TIMEOUT_MS);
         if (w == 0) { _yantra_set_err(YANTRA_ERR_NAV, "page did not finish loading"); ok = 0; }
         if (w < 0) { _yantra_wait_fail(_YANTRA_CK_DEAD); ok = 0; }
     }
