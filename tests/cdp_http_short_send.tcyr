@@ -48,21 +48,21 @@ fn _css_ins(p, i, code, jt, jf, k) {
     return 0;
 }
 
+# As the kernel numbers them: aarch64 and riscv64 share one table. Through 1.3.4 a
+# riscv64 build had neither number, so the filter refused nothing. CHANGELOG [1.3.5]
 fn _css_nr_write() {
-    #ifdef CYRIUS_ARCH_AARCH64
-    return 64;
-    #endif
     #ifdef CYRIUS_ARCH_X86
     return 1;
+    #else
+    return 64;
     #endif
 }
 
 fn _css_nr_sendto() {
-    #ifdef CYRIUS_ARCH_AARCH64
-    return 206;
-    #endif
     #ifdef CYRIUS_ARCH_X86
     return 44;
+    #else
+    return 206;
     #endif
 }
 
@@ -126,10 +126,13 @@ fn main() {
     assert(lfd >= 0, "listening on 127.0.0.1:<ephemeral>");
     var pid = sys_fork();
     if (pid == 0) { _css_child(load64(&port)); }
-    var at, cfd = sock_accept(lfd);
-    if (is_err_result(at) == 0) {
-        sock_send_all(cfd, _REPLY, strlen(_REPLY));
-        sock_close(cfd);
+    # A child that stopped at its precondition never connects: its exit says so below.
+    if (fd_wait_ready(lfd, 0, 5000) == 1) {
+        var at, cfd = sock_accept(lfd);
+        if (is_err_result(at) == 0) {
+            sock_send_all(cfd, _REPLY, strlen(_REPLY));
+            sock_close(cfd);
+        }
     }
     var st[8];
     store64(&st, 0);
