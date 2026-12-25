@@ -449,8 +449,11 @@ jobs:
             { print }
           ' tests/e2e/ios-appium-smoke.tcyr > /tmp/ios-ci.tcyr
           # Run from repo root so the relative include paths still resolve.
+          # The limit is above yantra's own for opening an iOS session (the 360 s
+          # WDA launch timeout and a minute): under cyrius test's default 300 s a
+          # slow start was killed first, and the job said "exit code 254" alone.
           set +e
-          cyrius test /tmp/ios-ci.tcyr
+          cyrius test --timeout 600 /tmp/ios-ci.tcyr
           rc=$?
           set -e
           if [ "$rc" -ne 0 ]; then

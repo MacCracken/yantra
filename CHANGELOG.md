@@ -77,6 +77,8 @@ What stays different on such a host:
   with the test's clock refused: every row but the one that reads the clock itself. The offline suite
   passes on x86_64, the Pi, the riscv64 board and both Macs. On Windows the tests that need no fork,
   pipe or socket pair pass.
+- CI's iOS job gives its test 600 s, not cyrius test's default of 300: yantra itself lets an iOS
+  session take 420 s to open, so a slow start on the hosted Mac was killed first, as "exit code 254".
 
 ## [1.3.4] - 2026-12-23
 
