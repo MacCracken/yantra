@@ -2,6 +2,59 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.5] - 2026-12-25
+
+yantra's waits end where the clock cannot be read. **Pin: cyrius 6.8.3** (was 6.8.0). The public
+API is unchanged: 58 verbs.
+
+### Fixed
+
+- **A wait ends on a host that does not let the program read its clock** (Linux, under a seccomp
+  filter that refuses `clock_gettime`). The clock answers 0 there since cyrius 6.8.3 (before, it
+  answered whatever the stack held), so no time limit was ever reached, and these went on for ever:
+  - a verb whose element never comes or never becomes ready;
+  - a click that is always covered, and an action that keeps failing because the page changes;
+  - `yantra_navigate` over CDP to a page that never finishes loading;
+  - a CDP command whose reply does not come.
+
+  They now end with the same errors as elsewhere. yantra adds up the time it has waited, and
+  measures its limits by that where the clock answers nothing. Where the clock can be read, nothing
+  changes.
+
+cyrius's report (`2026-12-24-three-folds-wait-for-ever-where-the-clock-cannot-be-read.md`) names
+three of the four loops. The fourth is the retry of a click or an action (`_yantra_wait_act`).
+
+What stays different on such a host:
+- **A wait lasts longer than its limit.** The time the browser or driver takes to answer is not
+  counted. An element wait of 5 s makes about 1,000 tries 5 ms apart, and the answer to each try
+  comes on top. A CDP reply that never comes is counted.
+- **Threads share the count.** When several wait at once, each wait ends sooner. So does a wait whose
+  pauses are cut short by signals.
+- **Browser events that keep coming still hold a CDP command** whose reply does not come: its 30 s
+  begin again after each event.
+- An endpoint-bound TLS pin is refused, since its expiry cannot be checked.
+
+### Changed
+
+- `lib/` is re-synced to cyrius 6.8.3's snapshot (`cyrius.lock` re-locked, 126 files). The new file
+  is the riscv64 Linux system layer: yantra builds for riscv64 with this pin, and its offline suite
+  passes on a riscv64 board.
+- The pin brings sandhi 1.14.12, which lists the gap [1.3.3] names (HTTPS after `alloc_reset()`) as
+  fixed. Not tested here.
+- `dist/yantra.deps` names the same 15 leaves, with `atomic` one place earlier.
+
+### Tests
+
+- `tests/actionability.tcyr` 176 → 180 and `tests/cdp_reply_wait.tcyr` 21 → 23. Each new row runs one
+  wait in a child whose clock is refused (`tests/clock_refuse.cyr`). All six fail on 1.3.4, where the
+  child is stopped after 5 s. They need Linux; elsewhere each is listed as not run.
+- `tests/cdp_http_short_send.tcyr` hung on riscv64: its filter had no numbers for that machine. It
+  has them now, and a child that stops early no longer holds the test.
+- Live: Chromium 141 over CDP 126/126 (ecb) and Firefox 161 104/104 (Raspberry Pi). Firefox again
+  with the test's clock refused: every row but the one that reads the clock itself. The offline suite
+  passes on x86_64, the Pi, the riscv64 board and both Macs. On Windows the tests that need no fork,
+  pipe or socket pair pass.
+
 ## [1.3.4] - 2026-12-23
 
 The two places 1.3.3 left where yantra kept heap memory that a program's `alloc_reset()` gives back

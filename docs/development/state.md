@@ -6,6 +6,13 @@
 
 ## Version
 
+**1.3.5** — 2026-12-25. Pin cyrius 6.8.3. Where the clock cannot be read (a seccomp filter that refuses
+`clock_gettime`) yantra's four waits end: the element wait, the retry of a failed action, the load wait of a CDP
+navigation, and the wait for a CDP reply. They measure their limits by the time yantra has waited, one count for the
+process, so there a wait lasts longer than its limit (CHANGELOG lists what stays different). The pin adds riscv64 Linux:
+the offline suite passes on the riscv64 board (rv). E2E: Chromium 141 (CDP) 126/126 on ecb, Firefox 161 104/104 on pi;
+the other backends in CI. Before it:
+
 **1.3.4** — 2026-12-23. Pin cyrius 6.8.0. The rest of what 1.3.3 began: an `alloc_reset()` empties the session
 registry however much heap the program had used (past the heap's first region, 256 MB or 16 MB on Windows, the reset
 went unseen and `yantra_exit` crashed), and a refused open's reason (`wd_last_fail_msg`) is static text. No global of
@@ -334,7 +341,7 @@ backends stubbed pending transport-layer depth.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`) — 1.1.0, from 6.7.9 (1.0.11), 6.7.5 (1.0.9), 6.6.18 (1.0.8), 6.6.11 (1.0.7),
+- **Cyrius pin**: `6.8.3` (in `cyrius.cyml [package].cyrius`) — 1.3.5, from 6.8.0 (1.3.3), 6.7.24 (1.3.2), 6.7.19 (1.3.1), 6.7.18 (1.1.0), 6.7.9 (1.0.11), 6.7.5 (1.0.9), 6.6.18 (1.0.8), 6.6.11 (1.0.7),
   6.6.9 (1.0.6), 6.5.29 (1.0.3) and 6.5.1 (1.0.2), which came off the 6.2.x line in 1.0.1 (from 6.2.15). Earlier: refreshed off the 6.0.x line in
   0.6.3 (6.2.11), then 6.2.12 (0.8.1) → 6.2.15 (0.8.3, which added the arm64-macOS
   monotonic-clock + `lib/bench.cyr` fixes found by yantra).
@@ -384,8 +391,8 @@ backends stubbed pending transport-layer depth.
 
 | Platform | Protocol | Status |
 |----------|----------|--------|
-| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 126/126 against headless Chromium 141 (1.3.3) |
-| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 104/104 against Firefox 161 (1.3.3) |
+| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 126/126 against headless Chromium 141 (1.3.5) |
+| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 104/104 against Firefox 161 (1.3.5) |
 | WebKit (WebKitGTK) | W3C WebDriver | **LIVE (M2)** — `yantra_web_open("webkit")`, same WebDriver wire as Firefox |
 | Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 83/83 on ecb (Safari 27.2, 2026-12-06, 1.3.0); gating `e2e-safari` CI job. Quit Safari before a local run: safaridriver must launch it ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
 | Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 83/83 against chromedriver 158 (1.3.0) |
@@ -415,7 +422,7 @@ An earlier revision of this section wrongly claimed M2–M4 were blocked on
 `lib/http.cyr` and missed `lib/sandhi.cyr`, the stdlib's full HTTP client.
 **Nothing is transport-blocked.**
 
-- **`lib/sandhi.cyr` (v1.13.7)** — the real HTTP client: a complete HTTP/1.1 +
+- **`lib/sandhi.cyr` (v1.14.12)** — the real HTTP client: a complete HTTP/1.1 +
   HTTP/2 stack. `sandhi_http_get/post/put/patch/delete/head(url, headers,
   body, len)`, full header management (`sandhi_headers_*`), **HTTPS/TLS**
   (`sandhi_conn_open(.., use_tls, sni_host)`, ALPN, TLS 1.3 0-RTT, session
@@ -423,7 +430,7 @@ An earlier revision of this section wrongly claimed M2–M4 were blocked on
   Response via `sandhi_http_status/body/body_len/headers/err_kind`. This is
   what **M2 (WebDriver)** and **M3/M4 (Appium)** ride on — POST + `Content-Type:
   application/json` + HTTPS are all present today.
-- **`lib/bayan.cyr` (v1.11.1)** — bundled data-codec lib; carries the tagged
+- **`lib/bayan.cyr` (v1.11.9)** — bundled data-codec lib; carries the tagged
   JSON value-tree (`json_v_parse`, `json_v_obj_get`, `json_v_arr_*`,
   `json_v_str/int/bool` — full nesting/arrays/typed values, carries
   WebDriver/Appium bodies cleanly) **and** base64 (`base64_encode`, used by the
@@ -449,7 +456,8 @@ WebDriver), M3 (Android Appium), M4 (iOS XCUITest).
   the session field accessors) and the kind / flag / transport `const`s. **Live.**
 - `src/runtime.cyr` — **M5 resilience surface**: structured errors
   (`yantra_last_error`/`_str`), session registry + auto-teardown, retry/backoff
-  config, tracing-span helpers, shared sleep. **Live (M5).**
+  config, tracing-span helpers, shared sleep, and the clock the waits read (1.3.5: the time yantra
+  has waited, where the monotonic clock cannot be read). **Live (M5).**
 - `src/security.cyr` — **M8 transport security**: sigil-verified cert-pin gate
   (`yantra_tls_pin_verify_ed25519`/`_hybrid` → `sandhi_tls_policy_new_pinned`).
   Since 1.3.0 also the endpoint-bound pins (`_yantra_pin_bound`, a signed
@@ -512,7 +520,7 @@ before the src modules, for `security.cyr`).
   forked child with a 5 s bound) and `_yantra_sleep_ms(200)` blocks ≥ 150 ms on every target.
 - `tests/cdp_close_once.tcyr` (**8/8**, 1.0.9) — `cdp_close` closes the CDP socket once,
   and (1.2.1) a second close closes nothing.
-- `tests/actionability.tcyr` (**176/176**; 60 in 1.2.0) — the auto-wait loop and
+- `tests/actionability.tcyr` (**180/180**; 176 off Linux, 60 in 1.2.0) — the auto-wait loop and
   every element verb against a scripted fake `Transport` (offline):
   - ready on the third check;
   - NO_ELEMENT vs NOT_ACTIONABLE, with the reason;
@@ -522,7 +530,8 @@ before the src modules, for `security.cyr`).
   - (1.2.1) the re-wait after a changed page, fatal answers stopping the wait, the
     kept reason, the registry past 64 sessions, the null guards, the page check's
     numbers;
-  - the selector translation for web, Android and iOS, and the builders' escaping.
+  - the selector translation for web, Android and iOS, and the builders' escaping;
+  - (1.3.5) four waits in a child whose clock is refused (`tests/clock_refuse.cyr`, Linux).
 
   Its mutations are listed in its header.
 - `tests/kept_memory.tcyr` (**108/108**, 106 off Linux; 89 in 1.3.3) — what yantra keeps survives `alloc_reset()` and
@@ -531,8 +540,8 @@ before the src modules, for `security.cyr`).
   resets with no mapping left behind.
 - `tests/wd_fake_driver.tcyr` (**42/42**; 36 in 1.3.3) — a WebDriver session against a forked fake driver: refused, opened
   inside a scope, closed on a stalled driver, 17 pinned endpoints, the heap an open and close leaves.
-- `tests/cdp_reply_wait.tcyr` (**21/21**, 1.3.3) — how a CDP command waits: a reply behind 1500 events, a late
-  one, one that is not whole.
+- `tests/cdp_reply_wait.tcyr` (**23/23**; 21 off Linux, 21 in 1.3.3) — how a CDP command waits: a reply behind 1500
+  events, a late one, one that is not whole; 1.3.5 one that never comes where the clock is refused.
 - `tests/protocol.tcyr` (**116/116**, 1.2.1; 1.3.0 adds the mouse command and click point, 1.3.3 the
   capabilities and mended JSON) — the protocol layer, offline:
   - CDP: the escaped-size pass, raw reply ids, dialog events, discovery parsing;
@@ -543,7 +552,7 @@ before the src modules, for `security.cyr`).
 
   Mutation-checked.
 - `scripts/ci/no-undefined-fns.sh` (1.0.10) — CI builds every `tests/` and `programs/` file
-  (27; a floor of 23) and, since 1.2.1, the 3 `examples/` against `dist/yantra.cyr`, and fails on
+  (28; a floor of 23) and, since 1.2.1, the 3 `examples/` against `dist/yantra.cyr`, and fails on
   an `undefined function` warning. A test that includes
   `src/web.cyr` / `src/mobile.cyr` includes `src/security.cyr` ahead of them, in the
   `[lib] modules` order.
@@ -731,7 +740,7 @@ The forward plan lives in [roadmap.md](roadmap.md); the M0–M8 milestone histor
 and every release since are in [CHANGELOG.md](../../CHANGELOG.md). 1.2.0 shipped
 the three 1.x roadmap items (actionability, the Safari e2e, the element-state
 verbs) and the cyrius 6.7.x adoption list; 1.2.1 the P(-1) sweep; 1.3.0 the four
-decisions that sweep left for a minor; 1.3.3 the repairs that waited on cyrius fixes; 1.3.4 the last heap memory kept across a reset. Next:
+decisions that sweep left for a minor; 1.3.3 the repairs that waited on cyrius fixes; 1.3.4 the last heap memory kept across a reset; 1.3.5 the waits where the clock cannot be read. Next:
 
 1. **Consumer-driven polish** — shaped by the first downstream adopter. The
    roadmap lists 1.3.0 follow-ups to take only if one asks: an exact `text=` form,
