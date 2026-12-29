@@ -2,6 +2,37 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.6] - 2026-12-29
+
+**Pin: cyrius 6.8.6** (was 6.8.3). Nothing in yantra's own code changes, and the public API is the same:
+58 verbs.
+
+### Changed
+
+- `lib/` is re-synced to cyrius 6.8.6's snapshot (`cyrius.lock` re-locked, 129 files; `sbi.cyr`,
+  `thread_chan.cyr` and `utf16.cyr` are new). Since cyrius 6.8.6 a program is built without the code it does not use, so a
+  test that uses yantra is a smaller file. `CYRIUS_DCE=0` keeps all of it.
+
+### Added
+
+- **`scripts/e2e-local.sh`** runs the live tests of one Linux machine with one command: Chromium,
+  chromedriver, Firefox, WebKit and Android, one of them or all. Its head says what to install.
+
+### Known
+
+- **On WebKitGTK a link can be 0 pixels high**, and yantra then calls it hidden: `yantra_is_visible`
+  answers 0 and `yantra_click` fails. It happens where neither the Noto nor the DejaVu fonts are
+  installed (seen on Arch with Liberation only, WebKitGTK 2.54.6), on a page that names no installed
+  font. The mouse of a person misses such a link too, so yantra goes on refusing it. Installing one of
+  the two cures it, and so does a line in `fonts.conf`:
+  [architecture note 009](docs/architecture/009-webkitgtk-finds-no-font-without-noto-or-dejavu.md).
+  It is not new: 1.3.5 answers the same.
+
+### Tests
+
+- Live on one machine with this version: Chromium 126/126, chromedriver 101/101, Firefox 104/104 and
+  WebKitGTK 101/101. The last had failed six rows here for want of a font, which the script now sees to.
+
 ## [1.3.5] - 2026-12-25
 
 yantra's waits end where the clock cannot be read, and Safari refuses a bad selector at once.

@@ -6,6 +6,12 @@
 
 ## Version
 
+**1.3.6** — 2026-12-29. Pin cyrius 6.8.6; the source is 1.3.5's. `scripts/e2e-local.sh` runs the live tests of one Linux
+machine. On WebKitGTK without the Noto or DejaVu fonts a link is 0 pixels high and yantra calls it hidden, rightly
+([architecture 009](../architecture/009-webkitgtk-finds-no-font-without-noto-or-dejavu.md)); the script gives WebKit a font list.
+E2E on Arch Linux: Chromium 159 (CDP) 126/126, chromedriver 101/101, Firefox 162 104/104, WebKitGTK 2.54.6 101/101; the other
+backends in CI. Before it:
+
 **1.3.5** — 2026-12-25. Pin cyrius 6.8.3. Where the clock cannot be read (a seccomp filter that refuses
 `clock_gettime`) yantra's four waits end: the element wait, the retry of a failed action, the load wait of a CDP
 navigation, and the wait for a CDP reply. They measure their limits by the time yantra has waited, one count for the
@@ -342,7 +348,7 @@ backends stubbed pending transport-layer depth.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.8.3` (in `cyrius.cyml [package].cyrius`) — 1.3.5, from 6.8.0 (1.3.3), 6.7.24 (1.3.2), 6.7.19 (1.3.1), 6.7.18 (1.1.0), 6.7.9 (1.0.11), 6.7.5 (1.0.9), 6.6.18 (1.0.8), 6.6.11 (1.0.7),
+- **Cyrius pin**: `6.8.6` (in `cyrius.cyml [package].cyrius`) — 1.3.6, from 6.8.3 (1.3.5), 6.8.0 (1.3.3), 6.7.24 (1.3.2), 6.7.19 (1.3.1), 6.7.18 (1.1.0), 6.7.9 (1.0.11), 6.7.5 (1.0.9), 6.6.18 (1.0.8), 6.6.11 (1.0.7),
   6.6.9 (1.0.6), 6.5.29 (1.0.3) and 6.5.1 (1.0.2), which came off the 6.2.x line in 1.0.1 (from 6.2.15). Earlier: refreshed off the 6.0.x line in
   0.6.3 (6.2.11), then 6.2.12 (0.8.1) → 6.2.15 (0.8.3, which added the arm64-macOS
   monotonic-clock + `lib/bench.cyr` fixes found by yantra).
@@ -392,11 +398,11 @@ backends stubbed pending transport-layer depth.
 
 | Platform | Protocol | Status |
 |----------|----------|--------|
-| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 126/126 against headless Chromium 141 (1.3.5) |
-| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 104/104 against Firefox 161 (1.3.5) |
-| WebKit (WebKitGTK) | W3C WebDriver | **LIVE (M2)** — `yantra_web_open("webkit")`, same WebDriver wire as Firefox |
+| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 126/126 against headless Chromium 159 (1.3.6) |
+| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 104/104 against Firefox 162 (1.3.6) |
+| WebKit (WebKitGTK) | W3C WebDriver | **LIVE (M2)** — `yantra_web_open("webkit")`, same WebDriver wire as Firefox; e2e 101/101 against WebKitGTK 2.54.6 (1.3.6). It needs the Noto or DejaVu fonts, or links are 0 pixels high ([architecture 009](../architecture/009-webkitgtk-finds-no-font-without-noto-or-dejavu.md)) |
 | Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 83/83 on ecb (Safari 27.2, 2026-12-06, 1.3.0); gating `e2e-safari` CI job. Quit Safari and unlock the screen before a local run: safaridriver must launch it, and behind a locked screen no click lands ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
-| Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 83/83 against chromedriver 158 (1.3.0) |
+| Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 101/101 against chromedriver 159 (1.3.6) |
 | Android (native apps) | Appium → UiAutomator2 (W3C requests on sandhi's HTTP client) | **LIVE (M3)** — `yantra_mobile_open("android",…)`/`tap`/`type`/`close` + the element-state verbs; e2e in CI against an android-34 x86_64 emulator (1.2.0 grew it to 11 rows; 4/4 through 1.1.0) |
 | iOS (native apps) | Appium → XCUITest (W3C requests on sandhi's HTTP client) | **LIVE (M4)** — `yantra_mobile_open("ios",…)`/`tap`/`type`/`close` + the element-state verbs; e2e 17/17 against the iOS 27.0 simulator (ecb, 2026-12-22, 1.3.3) and iOS 26.5 (2026-12-06, 1.3.0) |
 
@@ -615,6 +621,7 @@ before the src modules, for `security.cyr`).
 - `programs/benchmarks.cyr` — incumbent-parity benchmark program. CDP by default; a WebDriver
   browser as its argument (`chrome`, `firefox`, `webkit`, `safari`; 1.2.1). Each row also
   prints the heap the operation left behind.
+- `scripts/e2e-local.sh` (1.3.6) — the live tests of one Linux machine: Chromium, chromedriver, Firefox, WebKit, Android.
 - `scripts/bench-history.sh` → `bench-history.csv` — AGNOS bench-history
   convention: one normalized (ns) row per benchmark per run, keyed by UTC
   timestamp + git short-sha. Run in CI; CSV uploaded as an artifact.
@@ -743,7 +750,7 @@ The forward plan lives in [roadmap.md](roadmap.md); the M0–M8 milestone histor
 and every release since are in [CHANGELOG.md](../../CHANGELOG.md). 1.2.0 shipped
 the three 1.x roadmap items (actionability, the Safari e2e, the element-state
 verbs) and the cyrius 6.7.x adoption list; 1.2.1 the P(-1) sweep; 1.3.0 the four
-decisions that sweep left for a minor; 1.3.3 the repairs that waited on cyrius fixes; 1.3.4 the last heap memory kept across a reset; 1.3.5 the waits where the clock cannot be read. Next:
+decisions that sweep left for a minor; 1.3.3 the repairs that waited on cyrius fixes; 1.3.4 the last heap memory kept across a reset; 1.3.5 the waits where the clock cannot be read; 1.3.6 the pin of cyrius 6.8.6. Next:
 
 1. **Consumer-driven polish** — shaped by the first downstream adopter. The
    roadmap lists 1.3.0 follow-ups to take only if one asks: an exact `text=` form,
