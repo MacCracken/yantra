@@ -32,6 +32,20 @@ need() { local t; for t in "$@"; do command -v "$t" >/dev/null || { echo "$NAME:
 free_port() { ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null || { echo "$NAME: port $1 is in use"; return 1; }; }
 up() { local i; for i in $(seq 1 "$2"); do curl -sf --max-time 2 "$1" >/dev/null 2>&1 && return 0; sleep 0.5; done; echo "$NAME: nothing answers at $1"; tail -n 20 "$W/$NAME.server"; return 1; }
 start() { "$@" >"$W/$NAME.server" 2>&1 & PIDS+=($!); }
+# WebKitGTK takes an installed font for serif, sans-serif or monospace only when fontconfig's list for that word has its name. With Liberation
+# and neither Noto nor DejaVu there is none in it: the text is drawn with a stand-in that has no height, a link is 0 pixels high, and
+# WebKit and yantra both call it hidden, rightly. So this session gets a list that begins with the fonts fc-match finds.
+webkit_fonts() {
+  local g
+  mkdir -p "$W/config/fontconfig" || return 1
+  {
+    echo '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd"><fontconfig>'
+    for g in serif sans-serif monospace; do
+      echo "<alias><family>$g</family><prefer><family>$(fc-match -f '%{family[0]}' "$g")</family></prefer></alias>"
+    done
+    echo '</fontconfig>'
+  } >"$W/config/fontconfig/fonts.conf"
+}
 run() {
   cyrius test --timeout 600 "tests/e2e/$1.tcyr" >"$W/$NAME.log" 2>&1
   local rc=$?
@@ -57,8 +71,8 @@ one() {
       start geckodriver --port=4444
       up http://127.0.0.1:4444/status 60 && run firefox-smoke;;
     webkit)
-      need WebKitWebDriver xvfb-run && free_port 4444 || return 1
-      start xvfb-run -a WebKitWebDriver --port=4444 --host=127.0.0.1
+      need WebKitWebDriver xvfb-run fc-match && free_port 4444 && webkit_fonts || return 1
+      start env XDG_CONFIG_HOME="$W/config" xvfb-run -a WebKitWebDriver --port=4444 --host=127.0.0.1
       up http://127.0.0.1:4444/status 60 && run webkit-smoke;;
     android)
       need emulator adb appium java && free_port 4723 || return 1
