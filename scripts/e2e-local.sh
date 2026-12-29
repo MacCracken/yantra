@@ -19,10 +19,15 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export PATH="$HOME/.npm-global/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 W=$(mktemp -d "${TMPDIR:-/tmp}/yantra-e2e.XXXXXX") || exit 1
 PIDS=()
+# Each start is a process group of its own and is ended as one: xvfb-run does not end the driver and the Xvfb it started,
+# and the driver would keep its port.
 stop() {
-  local p
-  for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
-  for p in "${PIDS[@]}"; do wait "$p" 2>/dev/null; done
+  local p i
+  for p in "${PIDS[@]}"; do kill -- "-$p" 2>/dev/null; done
+  for p in "${PIDS[@]}"; do
+    wait "$p" 2>/dev/null
+    for i in $(seq 1 50); do kill -0 -- "-$p" 2>/dev/null || break; sleep 0.1; done
+  done
   PIDS=()
 }
 trap 'stop; echo "logs: $W"' EXIT
@@ -31,7 +36,7 @@ trap 'exit 130' INT TERM
 need() { local t; for t in "$@"; do command -v "$t" >/dev/null || { echo "$NAME: $t is not installed"; return 1; }; done; }
 free_port() { ! (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null || { echo "$NAME: port $1 is in use"; return 1; }; }
 up() { local i; for i in $(seq 1 "$2"); do curl -sf --max-time 2 "$1" >/dev/null 2>&1 && return 0; sleep 0.5; done; echo "$NAME: nothing answers at $1"; tail -n 20 "$W/$NAME.server"; return 1; }
-start() { "$@" >"$W/$NAME.server" 2>&1 & PIDS+=($!); }
+start() { setsid "$@" >"$W/$NAME.server" 2>&1 & PIDS+=($!); }
 # WebKitGTK takes an installed font for serif, sans-serif or monospace only when fontconfig's list for that word has its name. With Liberation
 # and neither Noto nor DejaVu there is none in it: the text is drawn with a stand-in that has no height, a link is 0 pixels high, and
 # WebKit and yantra both call it hidden, rightly. So this session gets a list that begins with the fonts fc-match finds.
