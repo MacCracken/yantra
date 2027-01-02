@@ -101,6 +101,10 @@ cyrius bench tests/yantra.bcyr                       # micro-benchmarks
 cyrius distlib                                      # → dist/yantra.cyr
 ```
 
+**The optimized build** is your program's own switch, and yantra is optimized with it: run your tests with
+`CYRIUS_RELEASE=1 cyrius test`, build a program with `cyrius build --release`, or put `release = true` under `[build]` in your
+manifest (cyrius 6.8.8 and later; x86_64 Linux, Intel macOS and AGNOS).
+
 ## License
 
 GPL-3.0-only.
