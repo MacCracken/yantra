@@ -2,6 +2,58 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.7] - 2027-01-01
+
+**Pin: cyrius 6.8.8** (was 6.8.6). Nothing in yantra's own code changes, and the public API is the same:
+58 verbs. yantra does the same work in 67 to 72 % of the instructions, and in 41 to 46 % when the test is
+an optimized build.
+
+### Performance
+
+All of it is cyrius's doing. Instructions of the test's own process for one call (`perf`, user space, x86_64
+Linux), against Chromium 159: 1.3.6 by cyrius 6.8.6, this release by 6.8.8, and this release in the optimized
+build.
+
+| One call | 1.3.6 | 1.3.7 | optimized |
+|---|---:|---:|---:|
+| `yantra_navigate` (CDP) | 167,000 | 112,000 | 74,000 |
+| `yantra_eval_bool` (CDP) | 75,200 | 51,200 | 34,400 |
+| `yantra_click` (CDP) | 516,800 | 351,900 | 240,000 |
+| `yantra_type` (CDP) | 421,700 | 288,200 | 195,500 |
+| navigate, click and check (CDP) | 730,000 | 496,000 | 336,000 |
+| navigate, click and check (chromedriver) | 844,100 | 605,600 | 349,300 |
+
+**A test does not get shorter by it**: the browser's work takes the time. A click lasts 33.3 ms in all three. What gets
+smaller is the processor time of the test beside it, and the file: the link-check program has 707,176 bytes
+with 1.3.6, 600,720 with 1.3.7 and 432,784 as an optimized build. All rows are in
+[state.md](docs/development/state.md#137-what-a-call-costs-the-test).
+
+### Added
+
+- **How a test gets yantra optimized** (README): it is your program's own switch, `CYRIUS_RELEASE=1 cyrius test` or
+  `cyrius build --release`.
+- CI runs the offline suite, the fuzz harness and the raw include of the bundle in the optimized build too. The step
+  fails with a toolchain that does not know the switch.
+
+### Changed
+
+- `lib/` is re-synced to cyrius 6.8.8's snapshot (`cyrius.lock` re-locked: the same 129 files, 43 of them changed). It
+  brings sandhi 1.14.16, bayan 1.11.11, sigil 3.16.4 and sakshi 2.7.4. Nothing that cyrius 6.8.7 and 6.8.8 refuse is in
+  yantra's source, tests, programs and examples.
+- `SECURITY.md` names the supported line, 1.3.x. It still said 0.1.x.
+
+### Tests
+
+- The offline suite, 648 assertions in 13 files, and the 2 of the raw include pass plain and optimized on x86_64 Linux. Plain
+  they pass under `qemu-aarch64` and `qemu-riscv64` too, but for 8 rows that need a seccomp filter, which the emulator
+  does not have.
+- Live on one machine, plain and optimized, the same counts: Chromium 126/126, chromedriver 101/101, Firefox 104/104,
+  WebKitGTK 101/101, Android 11/11. iOS and Safari run in CI, on a Mac.
+- By hand: twelve opens over HTTPS. The driver had a good certificate, one of another host, one out of date or one that it
+  had signed itself, spoke TLS 1.2 only or plain HTTP, or was not there; the pin was the right one, a wrong one or none,
+  bare or bound. 1.3.6 and this release, plain and optimized, answer the same twelve: only a good certificate over
+  TLS 1.3 opens, with its own pin or without one.
+
 ## [1.3.6] - 2026-12-29
 
 **Pin: cyrius 6.8.6** (was 6.8.3). Nothing in yantra's own code changes, and the public API is the same:

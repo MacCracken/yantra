@@ -6,6 +6,12 @@
 
 ## Version
 
+**1.3.7** — 2027-01-01. Pin cyrius 6.8.8; the source is 1.3.5's. A test does the same work in 67 to 72 % of the
+instructions, and in 41 to 46 % as an optimized build (`CYRIUS_RELEASE=1`), which CI tests too
+([the table](#137-what-a-call-costs-the-test)). E2E on Arch Linux, plain and optimized: Chromium 159 (CDP) 126/126,
+chromedriver 101/101, Firefox 162 104/104, WebKitGTK 2.54.6 101/101, Android 11/11 (android-36 emulator); iOS and Safari
+in CI. Before it:
+
 **1.3.6** — 2026-12-29. Pin cyrius 6.8.6; the source is 1.3.5's. `scripts/e2e-local.sh` runs the live tests of one Linux
 machine. On WebKitGTK without the Noto or DejaVu fonts a link is 0 pixels high and yantra calls it hidden, rightly
 ([architecture 009](../architecture/009-webkitgtk-finds-no-font-without-noto-or-dejavu.md)); the script gives WebKit a font list.
@@ -348,7 +354,7 @@ backends stubbed pending transport-layer depth.
 
 ## Toolchain
 
-- **Cyrius pin**: `6.8.6` (in `cyrius.cyml [package].cyrius`) — 1.3.6, from 6.8.3 (1.3.5), 6.8.0 (1.3.3), 6.7.24 (1.3.2), 6.7.19 (1.3.1), 6.7.18 (1.1.0), 6.7.9 (1.0.11), 6.7.5 (1.0.9), 6.6.18 (1.0.8), 6.6.11 (1.0.7),
+- **Cyrius pin**: `6.8.8` (in `cyrius.cyml [package].cyrius`) — 1.3.7, from 6.8.6 (1.3.6), 6.8.3 (1.3.5), 6.8.0 (1.3.3), 6.7.24 (1.3.2), 6.7.19 (1.3.1), 6.7.18 (1.1.0), 6.7.9 (1.0.11), 6.7.5 (1.0.9), 6.6.18 (1.0.8), 6.6.11 (1.0.7),
   6.6.9 (1.0.6), 6.5.29 (1.0.3) and 6.5.1 (1.0.2), which came off the 6.2.x line in 1.0.1 (from 6.2.15). Earlier: refreshed off the 6.0.x line in
   0.6.3 (6.2.11), then 6.2.12 (0.8.1) → 6.2.15 (0.8.3, which added the arm64-macOS
   monotonic-clock + `lib/bench.cyr` fixes found by yantra).
@@ -384,11 +390,11 @@ backends stubbed pending transport-layer depth.
   6.2.10's `net_connect_nb`). yantra's blocking-connect workaround in
   `wd_connect_timeout` was dropped post-0.6.3 (proper connect/recv timeouts
   restored — see Unreleased). No known toolchain gaps remain.
-- **Bundled sandhi**: 1.14.10 (carries the `Connection: close` Content-Length
+- **Bundled sandhi**: 1.14.16 (carries the `Connection: close` Content-Length
   framing fix the M2 WebDriver backend depends on, and request options on GET,
   POST and DELETE, which carry each session's time limits and TLS pin).
 - **sigil requires** `thread.cyr` + `thread_local.cyr` included before
-  it. Both are listed in `cyrius.cyml [deps] stdlib`; sigil 3.14.10's own `# Requires`
+  it. Both are listed in `cyrius.cyml [deps] stdlib`; sigil 3.16.4's own `# Requires`
   block also includes both. yantra **now includes
   sigil** (M8) via `src/security.cyr` for the sigil-verified cert-pin gate — so
   this ordering is a current constraint (the `[lib]` bundle and `programs/smoke.cyr`
@@ -398,12 +404,12 @@ backends stubbed pending transport-layer depth.
 
 | Platform | Protocol | Status |
 |----------|----------|--------|
-| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 126/126 against headless Chromium 159 (1.3.6) |
-| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 104/104 against Firefox 162 (1.3.6) |
-| WebKit (WebKitGTK) | W3C WebDriver | **LIVE (M2)** — `yantra_web_open("webkit")`, same WebDriver wire as Firefox; e2e 101/101 against WebKitGTK 2.54.6 (1.3.6). It needs the Noto or DejaVu fonts, or links are 0 pixels high ([architecture 009](../architecture/009-webkitgtk-finds-no-font-without-noto-or-dejavu.md)) |
+| Chromium (headless + headed) | Chrome DevTools Protocol (WebSocket) | **LIVE (M1)** — every verb, actionability auto-wait (1.2.0), real-input clicks (1.3.0); e2e 126/126 against headless Chromium 159 (1.3.7) |
+| Firefox | W3C WebDriver (HTTP + JSON) | **LIVE (M2)** — `yantra_web_open("firefox")` via geckodriver; e2e 104/104 against Firefox 162 (1.3.7) |
+| WebKit (WebKitGTK) | W3C WebDriver | **LIVE (M2)** — `yantra_web_open("webkit")`, same WebDriver wire as Firefox; e2e 101/101 against WebKitGTK 2.54.6 (1.3.7). It needs the Noto or DejaVu fonts, or links are 0 pixels high ([architecture 009](../architecture/009-webkitgtk-finds-no-font-without-noto-or-dejavu.md)) |
 | Safari (macOS) | W3C WebDriver (safaridriver) | **LIVE (1.2.0)** — e2e 83/83 on ecb (Safari 27.2, 2026-12-06, 1.3.0); gating `e2e-safari` CI job. Quit Safari and unlock the screen before a local run: safaridriver must launch it, and behind a locked screen no click lands ([architecture 006](../architecture/006-safaridriver-must-launch-safari.md)) |
-| Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 101/101 against chromedriver 159 (1.3.6) |
-| Android (native apps) | Appium → UiAutomator2 (W3C requests on sandhi's HTTP client) | **LIVE (M3)** — `yantra_mobile_open("android",…)`/`tap`/`type`/`close` + the element-state verbs; e2e in CI against an android-34 x86_64 emulator (1.2.0 grew it to 11 rows; 4/4 through 1.1.0) |
+| Chrome | W3C WebDriver (chromedriver) | **LIVE (M2)** — e2e 101/101 against chromedriver 159 (1.3.7) |
+| Android (native apps) | Appium → UiAutomator2 (W3C requests on sandhi's HTTP client) | **LIVE (M3)** — `yantra_mobile_open("android",…)`/`tap`/`type`/`close` + the element-state verbs; e2e in CI against an android-34 x86_64 emulator (1.2.0 grew it to 11 rows; 4/4 through 1.1.0), and 11/11 on a local android-36 one (1.3.7) |
 | iOS (native apps) | Appium → XCUITest (W3C requests on sandhi's HTTP client) | **LIVE (M4)** — `yantra_mobile_open("ios",…)`/`tap`/`type`/`close` + the element-state verbs; e2e 17/17 against the iOS 27.0 simulator (ecb, 2026-12-22, 1.3.3) and iOS 26.5 (2026-12-06, 1.3.0) |
 
 > **HTTP-transport note (updated 1.2.1)**: the **M2 WebDriver and M3 Appium**
@@ -678,6 +684,28 @@ lead is the client: eval ~2.7× and type ~5× (CDP spoken directly, no framework
 in the middle), and the flow ~1.35×. The Playwright column is reproduced, never
 fabricated.
 
+### 1.3.7: what a call costs the test
+
+Instructions of the test's own process for one call (`perf stat -e instructions:u`; the browser is another process). Three
+builds: 1.3.6 by cyrius 6.8.6, 1.3.7 by 6.8.8, and 1.3.7 by 6.8.8 with `CYRIUS_RELEASE=1`. Taken 2027-01-01 on x86_64
+Linux, each operation of `programs/benchmarks.cyr` alone: a run with 30 to 100 calls less a run with none, divided by the
+number of calls. Five rounds in turns over CDP (the median), two over chromedriver; Chromium 159.
+
+| Call | CDP, 1.3.6 | 1.3.7 | optimized | chromedriver, 1.3.6 | 1.3.7 | optimized |
+|---|---:|---:|---:|---:|---:|---:|
+| `navigate` | 167,000 | 112,000 | 74,000 | 185,900 | 131,500 | 79,200 |
+| `eval` | 75,200 | 51,200 | 34,400 | 161,700 | 115,000 | 67,300 |
+| `click_now` | 104,100 | 70,800 | 47,700 | 268,700 | 191,400 | 109,200 |
+| `click` | 516,800 | 351,900 | 240,000 | 523,300 | 377,300 | 215,000 |
+| `type` | 421,700 | 288,200 | 195,500 | 678,700 | 490,000 | 278,500 |
+| navigate, click and check | 730,000 | 496,000 | 336,000 | 844,100 | 605,600 | 349,300 |
+
+The time of a call does not change by more than it differs from run to run, because the browser's work takes it: a click is
+33.2 to 33.3 ms in all three over CDP. Other work ran on the machine, so no other time is given here. The heap that a call
+leaves behind is the same in all three too: 64 B for `eval` and `click_now`, 144 B for `type`, 224 B for `click`.
+`tests/yantra.bcyr` (20,000,000 calls of four getters, its loop included) takes 844, 668 and 397 million instructions.
+`programs/smoke.cyr` has 707,176, 600,720 and 432,784 bytes.
+
 ## Benchmarks — mobile parity (yantra vs Appium-Python)
 
 Same per-op workload as `scripts/parity-appium.py`, same app, same local Appium 3.5
@@ -727,14 +755,14 @@ Declared in `cyrius.cyml`:
 
 - **Cyrius stdlib** (comprehensive set — see manifest; `thread` +
   `thread_local` added for the sigil 3.6.0 requirement)
-- **sakshi** 2.7.1 — structured logging / tracing (bundled in snapshot)
-- **sigil** 3.14.10 — hybrid (Ed25519 + ML-DSA-65) signature verification;
+- **sakshi** 2.7.4 — structured logging / tracing (bundled in snapshot)
+- **sigil** 3.16.4 — hybrid (Ed25519 + ML-DSA-65) signature verification;
   **now included** (M8) by `src/security.cyr` for sigil-verified cert pins
   (requires `thread` + `thread_local` before it, both in `[deps] stdlib`)
-- **sandhi** 1.14.10 — the HTTP/1.1+2 client under the WebDriver / Appium backend,
+- **sandhi** 1.14.16 — the HTTP/1.1+2 client under the WebDriver / Appium backend,
   with a request's options (time limits, reply cap, TLS policy) on GET, POST and
   DELETE (1.14.8 or later) (bundled in snapshot)
-- **bayan** 1.11.7 — data-codec bundle (base64 + json + csv/u128/bigint/toml/
+- **bayan** 1.11.11 — data-codec bundle (base64 + json + csv/u128/bigint/toml/
   cyml); subsumes the former `base64.cyr` + `json.cyr` (bundled in snapshot)
 
 ## Consumers
@@ -750,7 +778,8 @@ The forward plan lives in [roadmap.md](roadmap.md); the M0–M8 milestone histor
 and every release since are in [CHANGELOG.md](../../CHANGELOG.md). 1.2.0 shipped
 the three 1.x roadmap items (actionability, the Safari e2e, the element-state
 verbs) and the cyrius 6.7.x adoption list; 1.2.1 the P(-1) sweep; 1.3.0 the four
-decisions that sweep left for a minor; 1.3.3 the repairs that waited on cyrius fixes; 1.3.4 the last heap memory kept across a reset; 1.3.5 the waits where the clock cannot be read; 1.3.6 the pin of cyrius 6.8.6. Next:
+decisions that sweep left for a minor; 1.3.3 the repairs that waited on cyrius fixes; 1.3.4 the last heap memory kept across a reset; 1.3.5 the waits where the clock cannot be read; 1.3.6 the pin of cyrius 6.8.6; 1.3.7 the pin of cyrius
+6.8.8 and the optimized build. Next:
 
 1. **Consumer-driven polish** — shaped by the first downstream adopter. The
    roadmap lists 1.3.0 follow-ups to take only if one asks: an exact `text=` form,
