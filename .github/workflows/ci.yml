@@ -80,6 +80,31 @@ jobs:
           cyrius build --no-deps tests/yantra_raw_include.tcyr build/yantra-raw-include
           ./build/yantra-raw-include
 
+      - name: The suite and the fuzz harness again, in cyrius's optimized build
+        # 1.3.7: CYRIUS_RELEASE=1 is what `cyrius build --release` sets for a
+        # program that ships (cyrius 6.8.8, x86_64). The compiler then writes
+        # nearly every function a second time, with its values in registers, so
+        # the steps above say nothing about that code. A toolchain that does not
+        # know the switch would run the plain build twice and pass: the smoke
+        # program has to come out as other bytes first.
+        run: |
+          mkdir -p build
+          CYRIUS_RELEASE=0 cyrius build programs/smoke.cyr build/smoke-plain
+          CYRIUS_RELEASE=1 cyrius build programs/smoke.cyr build/smoke-optimized
+          if cmp -s build/smoke-plain build/smoke-optimized; then
+            echo "CYRIUS_RELEASE=1 builds the same smoke program: nothing was optimized"; exit 1
+          fi
+          export CYRIUS_RELEASE=1
+          rc=0
+          for f in tests/*.tcyr; do
+            case "$f" in tests/yantra_raw_include.tcyr) continue ;; esac
+            cyrius test "$f" || { echo "FAIL $f"; rc=1; }
+          done
+          cyrius fuzz tests/yantra.fcyr || { echo "FAIL tests/yantra.fcyr"; rc=1; }
+          cyrius build --no-deps tests/yantra_raw_include.tcyr build/yantra-raw-include
+          ./build/yantra-raw-include || { echo "FAIL tests/yantra_raw_include.tcyr"; rc=1; }
+          exit "$rc"
+
       - name: No undefined function in any test, program or example build
         # 1.0.10: an undefined function no path reaches is only a warning, so a
         # file whose include list misses a module builds rc 0. Nine tests and
